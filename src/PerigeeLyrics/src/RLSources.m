@@ -198,6 +198,39 @@ NSData *RLMxmGet(NSString *title, NSString *artist, NSString *isrc, double durat
 	return nil;
 }
 
+NSData *RLLrclibGet(NSString *title, NSString *artist, double duration) {
+	if (duration <= 0) return nil;
+	NSData *d;
+	NSString *first = [artist componentsSeparatedByString:@", "].firstObject;
+	NSInteger st = RLGet([@"https://lrclib.net/api/search?" stringByAppendingString:RLQuery(@{ @"track_name": title, @"artist_name": first })], nil, 8, &d);
+	NSString *best;
+	double bestOff = 1e9;
+	for (NSDictionary *r in RLAs(RLJSON(d), NSArray.class)) {
+		NSString *lrc = RLAs(RLAs(r, NSDictionary.class)[@"syncedLyrics"], NSString.class);
+		double off = fabs(RLNumOf(r[@"duration"]) - duration);
+		if (lrc.length && off < bestOff) bestOff = off, best = lrc;
+	}
+	if (bestOff > kRLSlack) best = nil;
+	RLLog(@"lrclib: %ld %@", (long)st, best ? @"synced" : @"none");
+	return [best dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+NSArray<RLLine *> *RLParseLrclib(NSData *d) {
+	NSString *lrc = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+	NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^\\[(\\d+):(\\d+(?:\\.\\d+)?)\\](.*)$" options:NSRegularExpressionAnchorsMatchLines error:nil];
+	NSMutableArray<NSArray *> *rows = [NSMutableArray array];
+	for (NSTextCheckingResult *m in [re matchesInString:lrc options:0 range:NSMakeRange(0, lrc.length)])
+		[rows addObject:@[ @([[lrc substringWithRange:[m rangeAtIndex:1]] doubleValue] * 60 + [[lrc substringWithRange:[m rangeAtIndex:2]] doubleValue]), RLTrim([lrc substringWithRange:[m rangeAtIndex:3]]) ]];
+	NSMutableArray *lines = [NSMutableArray array];
+	[rows enumerateObjectsUsingBlock:^(NSArray *r, NSUInteger i, BOOL *stop) {
+		double start = [r[0] doubleValue], end = i + 1 < rows.count ? [rows[i + 1][0] doubleValue] : start + 5;
+		NSString *text = r[1];
+		RLLine *line = text.length ? RLMakeLine(start, end, [RLWords(text, start) mutableCopy], [NSMutableArray array], text, NO) : nil;
+		if (line) [lines addObject:line];
+	}];
+	return lines;
+}
+
 NSArray<RLLine *> *RLParseMxm(NSData *d) {
 	NSDictionary *calls = RLAs(RLDig(RLJSON(d), @[ @"macro_calls" ]), NSDictionary.class);
 	NSMutableArray *lines = [NSMutableArray array];

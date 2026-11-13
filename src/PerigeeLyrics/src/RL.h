@@ -60,6 +60,8 @@ NSData *RLUnisonGet(NSString *title, NSString *artist, double duration);
 NSData *RLBiniGet(NSString *title, NSString *artist, NSString *isrc, double duration);
 NSData *RLMxmGet(NSString *title, NSString *artist, NSString *isrc, double duration);
 NSData *RLSpicyGet(NSData *mxm);
+NSData *RLLrclibGet(NSString *title, NSString *artist, double duration);
+NSArray<RLLine *> *RLParseLrclib(NSData *d);
 NSArray<RLLine *> *RLParseTTML(NSData *d, BOOL romanize);
 NSArray<RLLine *> *RLParseMxm(NSData *d);
 NSArray<RLLine *> *RLParseSpicy(NSData *d, BOOL romanize, NSAttributedString **credit);

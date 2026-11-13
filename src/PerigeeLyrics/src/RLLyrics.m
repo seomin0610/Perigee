@@ -185,7 +185,7 @@ static NSString *RLDiskPath(NSString *key) {
 	return [dir stringByAppendingPathComponent:name];
 }
 
-#define kRLSources (@[ @"spicy", @"unison", @"binilyrics", @"musixmatch" ])
+#define kRLSources (@[ @"spicy", @"unison", @"binilyrics", @"musixmatch", @"lrclib" ])
 
 static NSString *RLDiskFile(NSString *base, NSString *source) {
 	return [base stringByAppendingPathExtension:source];
@@ -196,9 +196,10 @@ static NSArray<RLLine *> *RLParseAs(NSString *source, NSData *d, BOOL romanize) 
 	NSAttributedString *credit;
 	NSArray *lines = [source isEqualToString:@"musixmatch"] ? RLParseMxm(d)
 		: [source isEqualToString:@"spicy"] ? RLParseSpicy(d, romanize, &credit)
+		: [source isEqualToString:@"lrclib"] ? RLParseLrclib(d)
 		: RLParseTTML(d, romanize);
 	if (!lines.count) return nil;
-	NSString *name = @{ @"spicy": @"Spicy Lyrics", @"unison": @"Unison", @"binilyrics": @"BiniLyrics", @"musixmatch": @"Musixmatch" }[source];
+	NSString *name = @{ @"spicy": @"Spicy Lyrics", @"unison": @"Unison", @"binilyrics": @"BiniLyrics", @"musixmatch": @"Musixmatch", @"lrclib": @"LRCLIB" }[source];
 	objc_setAssociatedObject(lines, @selector(RLSourceName:), name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	objc_setAssociatedObject(lines, @selector(RLCredit:), credit, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	return lines;
@@ -342,6 +343,7 @@ void RLFetch(NSString *title, NSString *artist, NSString *isrc, double duration,
 		dispatch_queue_t net = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
 		dispatch_group_async(group, net, ^{ offer(@"unison", RLUnisonGet(title, artist, duration)); });
 		dispatch_group_async(group, net, ^{ offer(@"binilyrics", RLBiniGet(title, artist, isrc, duration)); });
+		dispatch_group_async(group, net, ^{ offer(@"lrclib", RLLrclibGet(title, artist, duration)); });
 		dispatch_group_async(group, net, ^{
 			NSData *mxm = RLMxmGet(title, artist, isrc, duration);
 			offer(@"spicy", RLSpicyGet(mxm));

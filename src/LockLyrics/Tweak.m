@@ -70,72 +70,8 @@ static NSArray<LLLine *> *LLFromRL(NSString *title) {
 	return out;
 }
 
-static NSArray<LLLine *> *LLParseLRC(NSString *lrc) {
-	NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^\\[(\\d+):(\\d+(?:\\.\\d+)?)\\](.*)$" options:NSRegularExpressionAnchorsMatchLines error:nil];
-	NSMutableArray<LLLine *> *lines = [NSMutableArray array];
-	for (NSTextCheckingResult *m in [re matchesInString:lrc options:0 range:NSMakeRange(0, lrc.length)]) {
-		LLLine *line = [LLLine new];
-		line.start = [[lrc substringWithRange:[m rangeAtIndex:1]] doubleValue] * 60 + [[lrc substringWithRange:[m rangeAtIndex:2]] doubleValue];
-		NSString *text = [[lrc substringWithRange:[m rangeAtIndex:3]] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
-		NSMutableArray *words = [NSMutableArray array];
-		for (NSString *w in [text componentsSeparatedByString:@" "])
-			if (w.length) [words addObject:[w stringByAppendingString:@" "]];
-		line.words = words;
-		[lines.lastObject setEnd:line.start];
-		[lines addObject:line];
-	}
-	LLLine *last = lines.lastObject;
-	last.end = last.start + 5;
-	for (LLLine *line in lines) {
-		NSUInteger total = 0, at = 0;
-		for (NSString *w in line.words) total += w.length;
-		NSMutableArray *starts = [NSMutableArray array];
-		for (NSString *w in line.words) {
-			[starts addObject:@(line.start + (line.end - line.start) * at / MAX(total, 1))];
-			at += w.length;
-		}
-		line.starts = starts;
-	}
-	return lines;
-}
-
-static NSArray<LLLine *> *LLFromLRCLIB(NSString *title, NSString *artist, double duration) {
-	static NSMutableDictionary<NSString *, NSArray *> *cache;
-	if (!cache) cache = [NSMutableDictionary dictionary];
-	NSString *key = [NSString stringWithFormat:@"%@\n%@", title, artist];
-	if (cache[key]) return [cache[key].firstObject isKindOfClass:LLLine.class] ? cache[key] : nil;
-	cache[key] = @[ @"pending" ];
-	artist = [artist componentsSeparatedByString:@", "].firstObject;
-
-	NSURLComponents *u = [NSURLComponents componentsWithString:@"https://lrclib.net/api/search"];
-	u.queryItems = @[ [NSURLQueryItem queryItemWithName:@"track_name" value:title], [NSURLQueryItem queryItemWithName:@"artist_name" value:artist] ];
-	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:u.URL cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:15];
-	[req setValue:@"TidalLockLyrics (TIDAL iOS tweak)" forHTTPHeaderField:@"User-Agent"];
-	[[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-		NSArray *results = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
-		NSString *best = nil;
-		double bestOff = 1e9;
-		if ([results isKindOfClass:NSArray.class]) {
-			for (NSDictionary *r in results) {
-				if (![r isKindOfClass:NSDictionary.class] || ![r[@"syncedLyrics"] isKindOfClass:NSString.class]) continue;
-				double off = duration > 0 ? fabs([r[@"duration"] doubleValue] - duration) : 0;
-				if (off < bestOff) { bestOff = off; best = r[@"syncedLyrics"]; }
-			}
-		}
-		if (bestOff > 5) best = nil;
-		NSArray *lines = best ? LLParseLRC(best) : @[];
-		dispatch_async(dispatch_get_main_queue(), ^{
-			cache[key] = lines;
-			LLLog(@"LRCLIB %lu lines for %@ — %@%@", (unsigned long)lines.count, title, artist, err ? [@" " stringByAppendingString:err.localizedDescription] : @"");
-		});
-	}] resume];
-	return nil;
-}
-
 static NSURLSessionDataTask *(*orig_dataTask)(NSURLSession *, SEL, NSURLRequest *, id);
 NSMutableDictionary<NSString *, NSArray<NSString *> *> *gTidalTitles;
-static NSMutableDictionary<NSString *, NSString *> *gTidalLRC;
-static NSMutableDictionary<NSString *, NSArray<LLLine *> *> *gTidalParsed;
 static NSMutableSet<NSString *> *gTidalAsked;
 NSURLRequest *gTidalReq;
 static NSURLSession *gTidalSession;
@@ -192,24 +128,8 @@ static void LLAskTitle(NSString *tid) {
 
 static void LLNoteTidal(NSArray<NSDictionary *> *found) {
 	[gTidalTitles addEntriesFromDictionary:found[0]];
-	[found[1] enumerateKeysAndObjectsUsingBlock:^(NSString *tid, NSString *lrc, BOOL *stop) {
-		if (gTidalLRC[tid].length && !lrc.length) return; // RL's stand-in or a later empty reply doesn't erase real lyrics
-		gTidalLRC[tid] = lrc;
-		[gTidalParsed removeObjectForKey:tid];
-		if (lrc.length && !gTidalTitles[tid]) LLAskTitle(tid);
-	}];
-}
-
-static void LLAskTidal(NSString *tid) {
-	if (!gTidalReq || [gTidalAsked containsObject:tid]) return;
-	[gTidalAsked addObject:tid];
-	NSMutableURLRequest *req = LLTidalRequest([NSString stringWithFormat:@"/v2/tracks/%@/relationships/lyrics", tid], @[ [NSURLQueryItem queryItemWithName:@"include" value:@"lyrics"] ]);
-	[[gTidalSession ?: NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-		dispatch_async(dispatch_get_main_queue(), ^{
-			if (!gTidalLRC[tid]) gTidalLRC[tid] = @"";
-			LLLog(@"TIDAL lyrics for %@: %@", tid, gTidalLRC[tid].length ? @"found" : err.localizedDescription ?: @"none");
-		});
-	}] resume];
+	for (NSString *tid in found[1])
+		if (!gTidalTitles[tid]) LLAskTitle(tid);
 }
 
 static NSURLSessionDataTask *hook_dataTask(NSURLSession *self, SEL _cmd, NSURLRequest *req, void (^done)(NSData *, NSURLResponse *, NSError *)) {
@@ -231,30 +151,9 @@ static NSURLSessionDataTask *hook_dataTask(NSURLSession *self, SEL _cmd, NSURLRe
 	});
 }
 
-static NSArray<LLLine *> *LLFromTidal(NSString *title) {
-	BOOL asking = NO;
-	for (NSString *tid in gTidalTitles) {
-		if (![gTidalTitles[tid] containsObject:title]) continue;
-		NSString *lrc = gTidalLRC[tid];
-		if (lrc.length) {
-			if (!gTidalParsed[tid]) gTidalParsed[tid] = LLParseLRC(lrc);
-			if (gTidalParsed[tid].count) return gTidalParsed[tid];
-		} else if (!lrc) {
-			LLAskTidal(tid);
-			asking = asking || gTidalReq;
-		}
-	}
-	return asking ? nil : @[];
-}
-
 static NSArray<LLLine *> *LLLines(NSDictionary *info) {
 	NSString *title = info[MPMediaItemPropertyTitle], *artist = info[MPMediaItemPropertyArtist];
-	if (!title.length || !artist.length) return nil;
-	NSArray *rl = LLFromRL(title);
-	if (!rl || rl.count) return rl;
-	NSArray *tidal = LLFromTidal(title);
-	if (!tidal || tidal.count) return tidal;
-	return LLFromLRCLIB(title, artist, [info[MPMediaItemPropertyPlaybackDuration] doubleValue]);
+	return title.length && artist.length ? LLFromRL(title) : nil;
 }
 
 #pragma mark - The line
@@ -445,8 +344,6 @@ __attribute__((constructor)) static void LLInit(void) {
 	orig_getInfo = (void *)method_setImplementation(get, (IMP)hook_getInfo);
 
 	gTidalTitles = [NSMutableDictionary dictionary];
-	gTidalLRC = [NSMutableDictionary dictionary];
-	gTidalParsed = [NSMutableDictionary dictionary];
 	gTidalAsked = [NSMutableSet set];
 	Class s = NSClassFromString(@"__NSURLSessionLocal") ?: NSURLSession.class;
 	SEL sel = @selector(dataTaskWithRequest:completionHandler:);
