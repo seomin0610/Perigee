@@ -1,11 +1,11 @@
-TARGET := iphone:clang:27.1:16.0
+TARGET := iphone:clang:27.2:16.0
 ARCHS = arm64
 
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = TidalCore
 TidalCore_FILES = Tweak.m Audio.m
-TidalCore_CFLAGS = -fobjc-arc -Wall
+TidalCore_CFLAGS = -fobjc-arc -Wall -Wno-unknown-attributes
 TidalCore_CFLAGS += -F$(SYSROOT)/System/Library/SubFrameworks
 TidalCore_CFLAGS += -D__IPHONE_OS_VERSION_MIN_REQUIRED=160000
 ifdef TT_BUILD

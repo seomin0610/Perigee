@@ -12,7 +12,7 @@ jobs:
   build:
     runs-on: macos-26
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer # ships the iPhoneOS27.1 SDK (iPhone Duo) the Makefiles target
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer # ships the iPhoneOS27.2 SDK (iPhone Duo) the Makefiles target
     steps:
       - uses: actions/checkout@v7
         with:
