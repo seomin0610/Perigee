@@ -43,7 +43,7 @@ static NSArray *RLPresets(NSArray<NSNumber *> *values, NSString *(^name)(double)
 			   choice(@"lang", @"Language", @"언어", @0, @[ @[ @0, RLL(@"Auto", @"자동") ], @[ @1, @"English" ], @[ @2, @"한국어" ] ]),
 			   sw(@"enabled", @"Use Perigee Lyrics", @"Perigee 가사 사용", YES),
 		   ],
-		   @"footer": ^NSString *{ return [RLL(@"Based on Radiant Lyrics (radiant-lyrics.org) by meowarex. Hold the lyrics button or shake the device on the lyrics screen for quick settings.", @"meowarex의 Radiant Lyrics (radiant-lyrics.org) 기반이에요. 가사 화면에서 가사 버튼을 꾹 누르거나 기기를 흔들면 빠른 설정이 열려요.") stringByAppendingString:RLSourceName(RLStore.shared.lines) ? [RLL(@"\nThis song: ", @"\n이 곡: ") stringByAppendingString:RLSourceName(RLStore.shared.lines)] : @""]; } },
+		   @"footer": ^NSString *{ return [RLL(@"Hold the lyrics button or shake the device on the lyrics screen for quick settings.", @"가사 화면에서 가사 버튼을 꾹 누르거나 기기를 흔들면 빠른 설정이 열려요.") stringByAppendingString:RLSourceName(RLStore.shared.lines) ? [RLL(@"\nThis song: ", @"\n이 곡: ") stringByAppendingString:RLSourceName(RLStore.shared.lines)] : @""]; } },
 		@{ @"header": RLL(@"Lyrics", @"가사"), @"items": @[
 			   choice(@"style", @"Lyrics Style", @"가사 스타일", @2, @[ @[ @0, RLL(@"Line", @"줄") ], @[ @1, RLL(@"Word", @"단어") ], @[ @2, RLL(@"Syllable", @"음절") ] ]),
 			   sw(@"blurInactive", @"Blur Inactive", @"비활성 줄 흐리게", YES),

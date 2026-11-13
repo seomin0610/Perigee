@@ -498,15 +498,6 @@ static double RLSmooth(double p) {
 	title.text = RLL(@"Perigee Lyrics", @"Perigee 가사");
 	title.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold];
 	[_stack addArrangedSubview:title];
-	UIButtonConfiguration *cc = [UIButtonConfiguration plainButtonConfiguration];
-	cc.title = RLL(@"Based on Radiant Lyrics (radiant-lyrics.org) by meowarex", @"meowarex의 Radiant Lyrics (radiant-lyrics.org) 기반");
-	cc.contentInsets = NSDirectionalEdgeInsetsZero;
-	UIButton *credit = [UIButton buttonWithConfiguration:cc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
-		[UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://radiant-lyrics.org"] options:@{} completionHandler:nil];
-	}]];
-	credit.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
-	[_stack addArrangedSubview:credit];
-
 	UISegmentedControl *lang = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Auto", @"자동"), @"English", @"한국어" ]];
 	lang.selectedSegmentIndex = (NSInteger)RLNum(@"lang", 0);
 	[lang addAction:[UIAction actionWithHandler:^(UIAction *a) {
@@ -621,6 +612,21 @@ static double RLSmooth(double p) {
 	hint.font = [UIFont systemFontOfSize:13];
 	hint.textColor = UIColor.secondaryLabelColor;
 	[_stack addArrangedSubview:hint];
+
+	UIButtonConfiguration *cc = [UIButtonConfiguration plainButtonConfiguration];
+	cc.title = RLL(@"Based on Radiant Lyrics (radiant-lyrics.org) by meowarex", @"meowarex의 Radiant Lyrics (radiant-lyrics.org) 기반");
+	cc.contentInsets = NSDirectionalEdgeInsetsZero;
+	cc.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
+		NSMutableDictionary *d = [attrs mutableCopy];
+		d[NSFontAttributeName] = [UIFont systemFontOfSize:12];
+		return d;
+	};
+	cc.baseForegroundColor = UIColor.secondaryLabelColor;
+	UIButton *credit = [UIButton buttonWithConfiguration:cc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+		[UIApplication.sharedApplication openURL:[NSURL URLWithString:@"https://radiant-lyrics.org"] options:@{} completionHandler:nil];
+	}]];
+	credit.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
+	[_stack addArrangedSubview:credit];
 
 	UILabel *logTitle = [UILabel new];
 	logTitle.text = RLL(@"Recent log", @"최근 로그");
