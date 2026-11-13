@@ -344,11 +344,8 @@ void RLFetch(NSString *title, NSString *artist, NSString *isrc, double duration,
 		dispatch_group_async(group, net, ^{ offer(@"unison", RLUnisonGet(title, artist, duration)); });
 		dispatch_group_async(group, net, ^{ offer(@"binilyrics", RLBiniGet(title, artist, isrc, duration)); });
 		dispatch_group_async(group, net, ^{ offer(@"lrclib", RLLrclibGet(title, artist, duration)); });
-		dispatch_group_async(group, net, ^{
-			NSData *mxm = RLMxmGet(title, artist, isrc, duration);
-			offer(@"spicy", RLSpicyGet(mxm));
-			offer(@"musixmatch", mxm);
-		});
+		dispatch_group_async(group, net, ^{ offer(@"spicy", RLSpicyGet(title, artist, isrc, duration)); });
+		dispatch_group_async(group, net, ^{ offer(@"musixmatch", RLMxmGet(title, artist, isrc, duration)); });
 		dispatch_group_notify(group, queue, ^{
 			[jobs removeObjectForKey:key];
 			if (j.lines) {

@@ -314,20 +314,37 @@ NSArray<RLLine *> *RLParseMxm(NSData *d) {
 
 #pragma mark - Spicy Lyrics (user's own key, Spotify track id from Musixmatch)
 
-NSData *RLSpicyGet(NSData *mxm) {
-	NSString *key = RLTrim([RLDefaults stringForKey:@"rl.spicyKey"]);
-	if (![key hasPrefix:@"sl_pk_"] || !mxm) return nil;
-	NSDictionary *track = RLMxmTrack(RLJSON(mxm));
-	NSString *sid = RLAs(track[@"track_spotify_id"], NSString.class);
-	if (sid.length != 22) sid = RLAs([RLAs(track[@"commontrack_spotify_ids"], NSArray.class) firstObject], NSString.class);
-	if (sid.length != 22) { RLLog(@"spicy: no Spotify id"); return nil; }
+static NSInteger RLSpicyLyrics(NSString *ident, NSString *key, NSData **out) {
 	NSData *d;
-	NSInteger st = RLGet([@"https://api.spicylyrics.org/v1/lyrics/" stringByAppendingString:sid], @{ @"Authorization": [@"Bearer " stringByAppendingString:key] }, 8, &d);
+	NSInteger st = RLGet([@"https://api.spicylyrics.org/v1/lyrics/" stringByAppendingString:RLEnc(ident)], @{ @"Authorization": [@"Bearer " stringByAppendingString:key] }, 8, &d);
 	id json = RLJSON(d);
 	NSString *err = RLAs(RLDig(json, @[ @"error" ]), NSString.class) ?: RLAs(RLDig(json, @[ @"Body", @"error" ]), NSString.class);
-	RLLog(@"spicy: %ld %@ %@", (long)st, sid, err ?: RLDig(json, @[ @"Body", @"source" ]) ?: @"");
+	RLLog(@"spicy: %ld %@ %@", (long)st, ident, err ?: RLDig(json, @[ @"Body", @"source" ]) ?: @"");
 	if ((st == 401 || st == 403) && err) RLSet(@"spicyRefused", err);
-	return st == 200 ? d : nil;
+	*out = st == 200 ? d : nil;
+	return st;
+}
+
+NSData *RLSpicyGet(NSString *title, NSString *artist, NSString *isrc, double duration) {
+	NSString *key = RLTrim([RLDefaults stringForKey:@"rl.spicyKey"]);
+	if (![key hasPrefix:@"sl_pk_"]) return nil;
+	NSData *out;
+	if (isrc.length == 12 && RLSpicyLyrics(isrc, key, &out) == 200) return out;
+
+	NSMutableDictionary *q = [@{ @"title": title, @"artist": artist, @"limit": @"5" } mutableCopy];
+	if (duration > 0) q[@"duration"] = @(llround(duration)).stringValue;
+	NSData *d;
+	RLGet([@"https://api.spicylyrics.org/v1/tracks/search?" stringByAppendingString:RLQuery(q)], @{ @"Authorization": [@"Bearer " stringByAppendingString:key] }, 8, &d);
+	NSString *wanted = RLLineKey(title);
+	for (NSDictionary *r in RLAs(RLDig(RLJSON(d), @[ @"Body", @"results" ]), NSArray.class)) {
+		if (!RLAs(r, NSDictionary.class) || ![RLLineKey(RLAs(r[@"title"], NSString.class) ?: @"") isEqualToString:wanted]) continue;
+		double got = RLNumOf(r[@"duration"]);
+		if (duration > 0 && got > 0 && fabs(got - duration) > 2) continue;
+		NSString *sid = RLAs(r[@"id"], NSString.class);
+		if (sid.length && RLSpicyLyrics(sid, key, &out) == 200) return out;
+	}
+	RLLog(@"spicy: no match for %@", title);
+	return nil;
 }
 
 static NSMutableArray<RLSyl *> *RLSpicySyls(NSArray *syls, BOOL romanize) {
@@ -380,6 +397,7 @@ NSArray<RLLine *> *RLParseSpicy(NSData *d, BOOL romanize, NSAttributedString **c
 		}
 		if (line) [lines addObject:line];
 	}
+	RLLog(@"spicy parse: type %@, %lu content, %lu lines", type ?: @"?", (unsigned long)[RLAs(body[@"Content"], NSArray.class) count], (unsigned long)lines.count);
 	if (lines.count) *credit = RLSpicyCredit(body);
 	return lines;
 }
