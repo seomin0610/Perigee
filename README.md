@@ -17,7 +17,7 @@ Perigee for TIDAL
 | [Loudness](src/Loudness) | Same volume from song to song (TIDAL normalizes by album) |
 | [Karaoke](src/Karaoke) | Turns the vocals down, like a karaoke track |
 | [SideloadFix](src/SideloadFix) | Stay logged in after sideloading (always include it) |
-| [PerigeeLyrics](external/PerigeeLyrics) | Lyrics, based on [Radiant Lyrics](https://radiant-lyrics.org) by meowarex (modified, GPL-3.0 submodule) |
+| [PerigeeLyrics](src/PerigeeLyrics) | Lyrics, based on [Radiant Lyrics](https://radiant-lyrics.org) by meowarex (modified, GPL-3.0) |
 
 Each tweak also works on its own.
 
@@ -34,7 +34,7 @@ Perigee Lyrics is based on [Radiant Lyrics](https://radiant-lyrics.org) by [meow
 
 Needs [Theos](https://theos.dev), [cyan](https://github.com/asdfzxcvbn/pyzule-rw) and `dpkg-deb`.
 
-    git clone --recursive https://github.com/seomin0610/Perigee
+    git clone https://github.com/seomin0610/Perigee
     ./build-all.sh <decrypted TIDAL.ipa>
 
 Writes `Perigee_TIDAL_<TIDAL version>_<version>.ipa` with every tweak in the right load order, and a `.deb` of the same name for rootless jailbreaks (no SideloadFix; files are prefixed `A_`, `B_`, ... to keep the load order). The version comes from `git describe --tags`. Haptics can't set `MusicHapticsSupported` from a deb, so it stays silent there.
