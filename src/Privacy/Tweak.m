@@ -19,7 +19,7 @@ static NSArray<NSArray *> *PVGroups(void) {
 	dispatch_once(&once, ^{
 		NSArray *datadog = @[ @"browser-intake-datadoghq.com", @"browser-intake-us3-datadoghq.com", @"browser-intake-us5-datadoghq.com",
 		                      @"browser-intake-datadoghq.eu", @"browser-intake-ap1-datadoghq.com", @"browser-intake-ap2-datadoghq.com",
-		                      @"browser-intake-ddog-gov.com" ];
+		                      @"browser-intake-uk1-datadoghq.com", @"browser-intake-ddog-gov.com", @"browser-intake-us2-ddog-gov.com" ];
 		NSMutableArray *replay = [NSMutableArray array];
 		for (NSString *h in datadog) [replay addObject:[h stringByAppendingString:@"/api/v2/replay"]];
 		groups = @[
