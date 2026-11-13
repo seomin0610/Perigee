@@ -637,16 +637,20 @@ static double RLSmooth(double p) {
 	[_stack addArrangedSubview:log];
 }
 
+void RLResetSettings(void) {
+	NSMutableArray<NSString *> *keys = [NSMutableArray array];
+	for (NSString *k in RLDefaults.dictionaryRepresentation)
+		if ([k hasPrefix:@"rl."]) [keys addObject:[k substringFromIndex:3]];
+	for (NSString *k in keys) [RLDefaults removeObjectForKey:[@"rl." stringByAppendingString:k]];
+	for (NSString *k in keys) RLSettingsChanged(k);
+}
+
 - (void)confirmReset {
 	UIAlertController *ac = [UIAlertController alertControllerWithTitle:RLL(@"Reset all settings?", @"설정을 모두 초기화할까요?") message:nil preferredStyle:UIAlertControllerStyleAlert];
 	[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Cancel", @"취소") style:UIAlertActionStyleCancel handler:nil]];
 	__weak typeof(self) weakSelf = self;
 	[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Reset", @"초기화") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
-		NSMutableArray<NSString *> *keys = [NSMutableArray array];
-		for (NSString *k in RLDefaults.dictionaryRepresentation)
-			if ([k hasPrefix:@"rl."]) [keys addObject:[k substringFromIndex:3]];
-		for (NSString *k in keys) [RLDefaults removeObjectForKey:[@"rl." stringByAppendingString:k]];
-		for (NSString *k in keys) RLSettingsChanged(k);
+		RLResetSettings();
 		[weakSelf build];
 	}]];
 	[self presentViewController:ac animated:YES completion:nil];

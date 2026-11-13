@@ -353,7 +353,11 @@ static UIView *RLSettingsFooter(UITableView *table, UIView *old) {
 	c.image = [UIImage systemImageNamed:@"music.note.list"];
 	c.imagePadding = 8;
 	__weak UITableView *weakTable = table;
-	UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { RLOpenSettings(weakTable.window.rootViewController); }]];
+	UIButton *b = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+		Class core = NSClassFromString(@"TTCore");
+		if ([core respondsToSelector:@selector(openTweak:)]) [core performSelector:@selector(openTweak:) withObject:@"PerigeeLyrics"];
+		else RLOpenSettings(weakTable.window.rootViewController);
+	}]];
 	gSettingsButton = b;
 	b.frame = CGRectMake(16, 14, w - 32, 48);
 	b.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -793,6 +797,7 @@ static void hook_shakeState(id self, SEL _cmd, int state) {
 }
 
 __attribute__((constructor)) static void RLInit(void) {
+	if (RLCoreOff()) return RLLog(@"turned off in TidalCore's settings");
 	gPlayers = [NSHashTable weakObjectsHashTable];
 	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerRateDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
 		AVPlayer *p = n.object;

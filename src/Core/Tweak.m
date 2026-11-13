@@ -33,6 +33,8 @@ static id TTAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 // dylib, English, Korean, class with +ttSections, icon, can be turned off, what it does (English, Korean), on by default
 static NSArray<NSArray *> *TTTweaks(void) {
 	return @[
+		@[ @"PerigeeLyrics", @"Perigee Lyrics", @"Perigee 가사", @"RLSettings", @"music.note.list", @YES,
+		   @"Synced lyrics, translations and a moving backdrop", @"싱크 가사, 번역, 움직이는 배경", @YES ],
 		@[ @"TidalLockLyrics", @"Lock Screen", @"잠금화면", @"LLSettings", @"lock.iphone", @YES,
 		   @"Lyrics and moving covers on the lock screen", @"잠금화면 가사와 움직이는 커버", @NO ],
 		@[ @"TidalMeanings", @"Lyrics Meanings", @"가사 해설", @"MTSettings", @"quote.bubble", @YES,
@@ -82,7 +84,6 @@ static void TTScan(void) {
 	NSMutableDictionary *found = [NSMutableDictionary dictionary];
 	NSMutableSet *names = [NSMutableSet set]; // not valueForKey:@"firstObject": KVC on an array of arrays goes into the inner arrays too
 	for (NSArray *t in TTTweaks()) [names addObject:t[0]];
-	[names addObject:@"PerigeeLyrics"];
 	NSMutableArray *loaded = [NSMutableArray array];
 	for (uint32_t i = 0; i < _dyld_image_count(); i++) {
 		NSString *name = [@(_dyld_get_image_name(i)).lastPathComponent stringByDeletingPathExtension];
@@ -777,7 +778,6 @@ static NSString *TTString(id textOrBlock) {
 
 @implementation TTSettings {
 	NSArray<NSArray *> *_tweaks;
-	void (*_rlOpen)(UIViewController *);
 	BOOL _showTweaks;
 }
 
@@ -788,7 +788,6 @@ static NSString *TTString(id textOrBlock) {
 	self.navigationController.navigationBar.prefersLargeTitles = YES;
 	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
 	_tweaks = TTInstalled();
-	_rlOpen = dlsym(RTLD_DEFAULT, "RLOpenSettings");
 	[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateChanged:) name:@"TTUpdateChanged" object:nil];
 	[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(updateChanged:) name:@"TTV1Changed" object:nil];
 }
@@ -832,7 +831,7 @@ static NSString *TTString(id textOrBlock) {
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? _tweaks.count + (_rlOpen != NULL) : s == 3 ? 3 + (_showTweaks ? gLoaded.count : 0) : s == 2 ? 3 + TT_DEV : 1; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? _tweaks.count : s == 3 ? 3 + (_showTweaks ? gLoaded.count : 0) : s == 2 ? 3 + TT_DEV : 1; }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 2 ? TTL(@"Advanced", @"고급") : s == 3 ? TTL(@"About Perigee", @"Perigee 정보") : nil; }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
@@ -842,14 +841,7 @@ static NSString *TTString(id textOrBlock) {
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
 	UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
 	UIListContentConfiguration *c;
-	if (ip.section == 0 && ip.row == (NSInteger)_tweaks.count) {
-		c = UIListContentConfiguration.subtitleCellConfiguration;
-		c.text = @"Perigee Lyrics";
-		c.secondaryText = TTL(@"Its own settings", @"자체 설정");
-		c.secondaryTextProperties.color = UIColor.secondaryLabelColor;
-		c.image = [UIImage systemImageNamed:@"music.note.list"];
-		cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
-	} else if (ip.section == 0) {
+	if (ip.section == 0) {
 		NSArray *t = _tweaks[ip.row];
 		c = UIListContentConfiguration.subtitleCellConfiguration;
 		c.text = TTL(t[1], t[2]);
@@ -929,8 +921,7 @@ static NSString *TTString(id textOrBlock) {
 
 - (void)tableView:(UITableView *)tv didSelectRowAtIndexPath:(NSIndexPath *)ip {
 	[tv deselectRowAtIndexPath:ip animated:YES];
-	if (ip.section == 0 && ip.row == (NSInteger)_tweaks.count) _rlOpen(self);
-	else if (ip.section == 0) [self.navigationController pushViewController:[[TTTweakPage alloc] initWithTweak:_tweaks[ip.row]] animated:YES];
+	if (ip.section == 0) [self.navigationController pushViewController:[[TTTweakPage alloc] initWithTweak:_tweaks[ip.row]] animated:YES];
 	else if (ip.section == 2 && ip.row == 2) TTV1User() ? TTV1Save(nil) : TTV1Login();
 	else if (ip.section == 2 && ip.row == 3) TTShowUpdate(@"999999-9999", @"## Test\n- **Bold** item\n- `code`\n> quote\n\nhttps://github.com/seomin0610/Perigee");
 	else if (ip.section == 2 && ip.row) [self exportLogs:[tv cellForRowAtIndexPath:ip]];

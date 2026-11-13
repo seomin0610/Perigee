@@ -160,6 +160,7 @@ static NSArray *hook_protocolClasses(NSURLSessionConfiguration *self, SEL _cmd) 
 }
 
 __attribute__((constructor)) static void RLLyricsInjectInit(void) {
+	if (RLCoreOff()) return;
 	Class c = NSClassFromString(@"__NSURLSessionLocal") ?: NSURLSession.class;
 	SEL sel = @selector(dataTaskWithRequest:completionHandler:);
 	Method m = class_getInstanceMethod(c, sel);

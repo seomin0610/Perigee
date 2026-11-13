@@ -106,6 +106,8 @@ void RLCoverSetting(void);
 
 void RLOpenSettings(UIViewController *from);
 void RLSettingsChanged(NSString *key);
+void RLResetSettings(void);
+static inline BOOL RLCoreOff(void) { id v = [RLDefaults objectForKey:@"tt.PerigeeLyrics.enabled"]; return v && ![v boolValue] && NSClassFromString(@"TTCore"); }
 void RLClearCache(void);
 void RLReplay(void);
 
