@@ -205,18 +205,65 @@ NSData *RLLrclibGet(NSString *title, NSString *artist, double duration) {
 	NSInteger st = RLGet([@"https://lrclib.net/api/search?" stringByAppendingString:RLQuery(@{ @"track_name": title, @"artist_name": first })], nil, 8, &d);
 	NSString *best;
 	double bestOff = 1e9;
+	BOOL bestWords = NO;
 	for (NSDictionary *r in RLAs(RLJSON(d), NSArray.class)) {
-		NSString *lrc = RLAs(RLAs(r, NSDictionary.class)[@"syncedLyrics"], NSString.class);
+		if (!RLAs(r, NSDictionary.class)) continue;
+		NSString *words = [RLAs(r[@"hasWordSync"], NSNumber.class) boolValue] ? RLAs(r[@"lyricsfile"], NSString.class) : nil;
+		NSString *text = words.length ? words : RLAs(r[@"syncedLyrics"], NSString.class);
 		double off = fabs(RLNumOf(r[@"duration"]) - duration);
-		if (lrc.length && off < bestOff) bestOff = off, best = lrc;
+		BOOL w = words.length > 0;
+		if (!text.length || off > kRLSlack || (bestWords && !w)) continue;
+		if ((w && !bestWords) || off < bestOff) bestOff = off, best = text, bestWords = w;
 	}
-	if (bestOff > kRLSlack) best = nil;
-	RLLog(@"lrclib: %ld %@", (long)st, best ? @"synced" : @"none");
+	RLLog(@"lrclib: %ld %@", (long)st, best ? (bestWords ? @"word-synced" : @"line-synced") : @"none");
 	return [best dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+static NSString *RLYamlValue(NSString *v) {
+	v = RLTrim(v);
+	if (v.length >= 2 && [v hasPrefix:@"'"] && [v hasSuffix:@"'"]) return [[v substringWithRange:NSMakeRange(1, v.length - 2)] stringByReplacingOccurrencesOfString:@"''" withString:@"'"];
+	if (v.length >= 2 && [v hasPrefix:@"\""] && [v hasSuffix:@"\""]) return [v substringWithRange:NSMakeRange(1, v.length - 2)];
+	return v;
+}
+
+static NSArray<RLLine *> *RLParseLrclibWords(NSString *yaml) {
+	NSMutableArray *lines = [NSMutableArray array];
+	NSMutableArray<NSDictionary *> *rows = [NSMutableArray array];
+	NSMutableDictionary *row;
+	NSMutableArray<NSMutableDictionary *> *words;
+	for (NSString *l in [yaml componentsSeparatedByString:@"\n"]) {
+		if ([l hasPrefix:@"plain:"]) break;
+		if ([l hasPrefix:@"- text:"]) {
+			words = [NSMutableArray array];
+			row = [@{ @"text": RLYamlValue([l substringFromIndex:7]), @"words": words } mutableCopy];
+			[rows addObject:row];
+		} else if ([l hasPrefix:@"  - text:"]) [words addObject:[@{ @"text": RLYamlValue([l substringFromIndex:9]) } mutableCopy]];
+		else if ([l hasPrefix:@"    start_ms:"]) words.lastObject[@"start"] = @(RLTrim([l substringFromIndex:13]).doubleValue / 1000);
+		else if ([l hasPrefix:@"  start_ms:"]) row[@"start"] = @(RLTrim([l substringFromIndex:11]).doubleValue / 1000);
+		else if ([l hasPrefix:@"  end_ms:"]) row[@"end"] = @(RLTrim([l substringFromIndex:9]).doubleValue / 1000);
+	}
+	for (NSDictionary *r in rows) {
+		double start = [r[@"start"] doubleValue], end = [r[@"end"] doubleValue];
+		NSString *text = RLTrim(r[@"text"]);
+		if (!text.length || !r[@"start"]) continue;
+		if (end <= start) end = start + 5;
+		NSMutableArray *main = [NSMutableArray array];
+		NSArray<NSDictionary *> *ws = r[@"words"];
+		[ws enumerateObjectsUsingBlock:^(NSDictionary *w, NSUInteger i, BOOL *stop) {
+			if (!w[@"start"] || !RLTrim(w[@"text"]).length) return;
+			double ws0 = [w[@"start"] doubleValue], we = i + 1 < ws.count && ws[i + 1][@"start"] ? [ws[i + 1][@"start"] doubleValue] : end;
+			[main addObject:RLMakeSyl(w[@"text"], ws0, MAX(we, ws0))];
+		}];
+		if (!main.count) main = [RLWords(text, start) mutableCopy];
+		RLLine *line = RLMakeLine(start, end, main, [NSMutableArray array], text, NO);
+		if (line) [lines addObject:line];
+	}
+	return lines;
 }
 
 NSArray<RLLine *> *RLParseLrclib(NSData *d) {
 	NSString *lrc = [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding];
+	if ([lrc hasPrefix:@"version:"]) return RLParseLrclibWords(lrc);
 	NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^\\[(\\d+):(\\d+(?:\\.\\d+)?)\\](.*)$" options:NSRegularExpressionAnchorsMatchLines error:nil];
 	NSMutableArray<NSArray *> *rows = [NSMutableArray array];
 	for (NSTextCheckingResult *m in [re matchesInString:lrc options:0 range:NSMakeRange(0, lrc.length)])
