@@ -32,6 +32,14 @@ Perigee Lyrics is based on [Radiant Lyrics](https://radiant-lyrics.org) by [meow
 <a href="https://waterwave.space/getPerigee/latest"><img src="https://altdirect.app/assets/png/Download_Blue.png" target="_blank" width="200"></a>
 </h3>
 
+
+## Download (includes tweaks for the Watch)
+<h3 align="center">
+<a href="https://altdirect.app/?url=https://waterwave.space/PerigeeWatch.json"><img src="https://altdirect.app/assets/png/AltSource_Blue.png" target="_blank" width="200"></a>
+&nbsp;
+<a href="https://waterwave.space/getPerigeeWatch/latest"><img src="https://altdirect.app/assets/png/Download_Blue.png" target="_blank" width="200"></a>
+</h3>
+
 ## Build
 
 Needs [Theos](https://theos.dev), [cyan](https://github.com/asdfzxcvbn/pyzule-rw) and `dpkg-deb`.
