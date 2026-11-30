@@ -20,6 +20,35 @@ static void LTLogLine(NSString *line) {
 	[h closeFile];
 }
 
+static NSString *LTL(NSString *en, NSString *ko) {
+	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
+	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+}
+
+static NSString *const kLayout = @"lt.layout", *const kLabels = @"lt.labels", *const kTint = @"lt.tint", *const kFold = @"lt.fold", *const kOrder = @"lt.order";
+
+static id LTPref(NSString *key, id fallback) { return [NSUserDefaults.standardUserDefaults objectForKey:key] ?: fallback; }
+
+static NSArray<NSArray *> *LTTints(void) {
+	return @[
+		@[ @"", @"Default", @"기본", UIColor.labelColor ], @[ @"blue", @"Blue", @"파랑", UIColor.systemBlueColor ],
+		@[ @"cyan", @"Cyan", @"청록", UIColor.systemCyanColor ], @[ @"mint", @"Mint", @"민트", UIColor.systemMintColor ],
+		@[ @"green", @"Green", @"초록", UIColor.systemGreenColor ], @[ @"yellow", @"Yellow", @"노랑", UIColor.systemYellowColor ],
+		@[ @"orange", @"Orange", @"주황", UIColor.systemOrangeColor ], @[ @"red", @"Red", @"빨강", UIColor.systemRedColor ],
+		@[ @"pink", @"Pink", @"분홍", UIColor.systemPinkColor ], @[ @"purple", @"Purple", @"보라", UIColor.systemPurpleColor ],
+	];
+}
+
+static UIColor *LTTint(void) {
+	id name = LTPref(kTint, @"");
+	for (NSArray *t in LTTints())
+		if ([t[0] isEqual:name]) return t[3];
+	return UIColor.labelColor;
+}
+
+static BOOL gFold = YES;
+static NSInteger gLayout = 3;
+
 static __weak UIScrollView *gScroll;
 static const CGFloat kDown = 20;
 static const CGFloat kUp = 12;
@@ -81,6 +110,18 @@ static NSArray<UIButton *> *LTTabButtons(UIView *tb) {
 }
 
 static BOOL LTIsSelected(UIButton *b) { return CGColorGetAlpha(b.tintColor.CGColor) > 0.75; }
+
+// User's order from settings; tabs it doesn't know keep TIDAL's order, search last
+static NSArray<UIButton *> *LTOrdered(NSArray<UIButton *> *buttons) {
+	NSArray *order = LTPref(kOrder, @[]);
+	if (![order isKindOfClass:NSArray.class]) order = @[];
+	NSInteger (^rank)(UIButton *) = ^NSInteger(UIButton *b) {
+		NSUInteger i = [order indexOfObject:@(b.tag)];
+		if (i != NSNotFound) return i;
+		return order.count + (b.tag == kExploreTag ? buttons.count : [buttons indexOfObject:b]);
+	};
+	return [buttons sortedArrayUsingComparator:^NSComparisonResult(UIButton *x, UIButton *y) { return [@(rank(x)) compare:@(rank(y))]; }];
+}
 
 #pragma mark - Views
 
@@ -161,6 +202,12 @@ static char kTag;
 @property (nonatomic, readonly) LTPass *pass;
 @property (nonatomic, readonly) LTAccessory *accessoryView;
 @property (nonatomic, copy) NSArray<NSNumber *> *tags;
+@property (nonatomic, copy) NSArray<UIButton *> *buttons;
+- (void)reload;
+- (void)minimize:(BOOL)want;
+- (BOOL)minimized;
+- (void)applyFold;
+- (void)popSearch:(BOOL)folded;
 @end
 static __weak LTTabs *gTabs;
 
@@ -180,8 +227,13 @@ static __weak LTTabs *gTabs;
 - (void)viewDidLoad {
 	[super viewDidLoad];
 	self.view.backgroundColor = nil;
-	self.view.tintColor = UIColor.labelColor;
-	if ([self respondsToSelector:@selector(setTabBarMinimizeBehavior:)]) self.tabBarMinimizeBehavior = 2;
+	self.view.tintColor = LTTint();
+	[self applyFold];
+}
+
+- (void)applyFold {
+	if ([self respondsToSelector:@selector(setTabBarMinimizeBehavior:)]) self.tabBarMinimizeBehavior = gFold ? UITabBarMinimizeBehaviorOnScrollDown : UITabBarMinimizeBehaviorNever;
+	if (!gFold) [self minimize:NO];
 }
 
 - (void)viewDidLayoutSubviews {
@@ -236,26 +288,41 @@ static __weak LTTabs *gTabs;
 	[self syncMiniPlayer];
 }
 
+- (void)reload {
+	_tags = nil;
+	self.view.tintColor = LTTint();
+	[self syncTabs];
+	[self applyFold];
+	[self popSearch:self.minimized];
+}
+
+- (void)tapTIDAL:(NSInteger)tag {
+	for (UIButton *b in LTTabButtons(LTIvar(_glass, "customTabBar")))
+		if (b.tag == tag) { [b sendActionsForControlEvents:UIControlEventTouchUpInside]; break; }
+}
+
 - (void)syncTabs {
 	NSArray<UIButton *> *buttons = LTTabButtons(LTIvar(_glass, "customTabBar"));
 	if (!buttons.count) return;
 	NSArray *tags = [buttons valueForKey:@"tag"];
 	if (![tags isEqualToArray:_tags]) {
+		BOOL labels = [LTPref(kLabels, @YES) boolValue], search = gLayout != 2;
 		Class tabClass = NSClassFromString(@"UITab"), searchClass = NSClassFromString(@"UISearchTab");
 		if (!tabClass) { LTLog(@"no UITab (iOS < 18)"); return; }
 		UIViewController * (^page)(id) = ^UIViewController *(id tab) { return [LTPage new]; };
 		NSMutableArray *tabs = [NSMutableArray array];
-		for (UIButton *b in buttons) {
-			id t = b.tag == kExploreTag && searchClass
+		for (UIButton *b in LTOrdered(buttons)) {
+			id t = b.tag == kExploreTag && search && searchClass
 				? [[searchClass alloc] initWithViewControllerProvider:page]
-				: [[tabClass alloc] initWithTitle:b.accessibilityLabel ?: @"" image:[b imageForState:UIControlStateNormal]
+				: [[tabClass alloc] initWithTitle:labels ? b.accessibilityLabel ?: @"" : @"" image:[b imageForState:UIControlStateNormal]
 					identifier:[NSString stringWithFormat:@"liquidtab.%ld", (long)b.tag] viewControllerProvider:page];
 			objc_setAssociatedObject(t, &kTag, @(b.tag), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 			[tabs addObject:t];
 		}
 		_tags = tags;
+		_buttons = buttons;
 		self.tabs = tabs;
-		LTLog(@"tabs %@", tags);
+		LTLog(@"tabs %@ layout %ld", tags, (long)gLayout);
 	}
 	for (UIButton *b in buttons) {
 		if (!LTIsSelected(b)) continue;
@@ -266,6 +333,13 @@ static __weak LTTabs *gTabs;
 }
 
 // UIKit only folds for a list inside its own tab; TIDAL's lists are not, so we drive it
+- (BOOL)minimized {
+	id provider = LTIvar(self.tabBar, "_visualProvider");
+	SEL target = @selector(currentMorphTarget);
+	if (![provider respondsToSelector:target]) return NO;
+	return ((NSInteger (*)(id, SEL))objc_msgSend)(provider, target) == 2;
+}
+
 - (void)minimize:(BOOL)want {
 	id provider = LTIvar(self.tabBar, "_visualProvider");
 	SEL set = @selector(setMinimized:), target = @selector(currentMorphTarget);
@@ -277,7 +351,15 @@ static __weak LTTabs *gTabs;
 	BOOL now = ((NSInteger (*)(id, SEL))objc_msgSend)(provider, target) == 2;
 	if (now == want) return;
 	LTLog(@"minimize %d", want);
+	[self popSearch:want];
 	((void (*)(id, SEL, BOOL))objc_msgSend)(provider, set, want);
+}
+
+// Layout 2 keeps search in the pill, but pops it out as its own circle while folded (iOS 27 prominent tab)
+- (void)popSearch:(BOOL)folded {
+	if (![self respondsToSelector:@selector(setProminentTabIdentifier:animated:)]) return;
+	NSString *ident = folded && gLayout == 2 ? [NSString stringWithFormat:@"liquidtab.%ld", (long)kExploreTag] : nil;
+	if (ident != self.prominentTabIdentifier && ![ident isEqual:self.prominentTabIdentifier]) [self setProminentTabIdentifier:ident animated:YES];
 }
 
 - (void)syncMiniPlayer {
@@ -313,9 +395,7 @@ static __weak LTTabs *gTabs;
 }
 
 - (BOOL)tabBarController:(UITabBarController *)tbc shouldSelectTab:(id)tab {
-	NSInteger tag = [objc_getAssociatedObject(tab, &kTag) integerValue];
-	for (UIButton *b in LTTabButtons(LTIvar(_glass, "customTabBar")))
-		if (b.tag == tag) { [b sendActionsForControlEvents:UIControlEventTouchUpInside]; break; }
+	[self tapTIDAL:[objc_getAssociatedObject(tab, &kTag) integerValue]];
 	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC / 3), dispatch_get_main_queue(), ^{ [self syncTabs]; });
 	return YES;
 }
@@ -323,6 +403,126 @@ static __weak LTTabs *gTabs;
 - (void)openPlayer {
 	SEL s = NSSelectorFromString(@"miniPlayerTapped");
 	if ([_glass respondsToSelector:s]) ((void (*)(id, SEL))objc_msgSend)(_glass, s);
+}
+@end
+
+#pragma mark - Home long press (Perigee settings)
+
+static void LTTabButtonViews(UIView *v, NSMutableArray *out) {
+	if (v.hidden || v.alpha < 0.01) return;
+	if ([v isKindOfClass:NSClassFromString(@"_UITabButton")]) return [out addObject:v];
+	for (UIView *s in v.subviews) LTTabButtonViews(s, out);
+}
+
+static CGFloat LTMidX(UIView *v, UIView *bar) { return [v convertPoint:CGPointMake(CGRectGetMidX(v.bounds), 0) toView:bar].x; }
+
+// Home's place in the pill (tabs can be reordered; layout 3's search sits apart on the right)
+__attribute__((visibility("default"))) BOOL LTHomeTouch(UITouch *touch) {
+	LTTabs *t = gTabs;
+	UIView *bar = t.tabBar;
+	if (!t || !bar.window || ![touch.view isDescendantOfView:bar] || t.minimized) return NO;
+	NSInteger home = -1, i = 0;
+	for (id tab in t.tabs) {
+		if (gLayout != 2 && [tab isKindOfClass:NSClassFromString(@"UISearchTab")]) continue;
+		if ([objc_getAssociatedObject(tab, &kTag) integerValue] == 0) home = i;
+		i++;
+	}
+	NSMutableArray<UIView *> *buttons = [NSMutableArray array];
+	LTTabButtonViews(bar, buttons);
+	UIView *hit = nil;
+	for (UIView *b in buttons)
+		if ([b pointInside:[touch locationInView:b] withEvent:nil]) hit = b;
+	if (!hit || home < 0) return NO;
+	CGFloat x = LTMidX(hit, bar), w = hit.bounds.size.width / 2, last = -CGFLOAT_MAX;
+	NSMutableArray<NSNumber *> *xs = [NSMutableArray array];
+	for (UIView *b in buttons) [xs addObject:@(LTMidX(b, bar))];
+	[xs sortUsingSelector:@selector(compare:)];
+	NSInteger rank = 0;
+	for (NSNumber *m in xs) // the selection lens can duplicate a button at the same spot
+		if (m.doubleValue < x - w && m.doubleValue - last > w) {
+			rank++;
+			last = m.doubleValue;
+		}
+	return rank == home;
+}
+
+#pragma mark - Settings
+
+@interface LTOrderPage : UITableViewController
+@end
+@implementation LTOrderPage {
+	NSMutableArray<UIButton *> *_rows;
+}
+
+- (instancetype)init {
+	if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
+		self.title = LTL(@"Tab Order", @"탭 순서");
+		_rows = [LTOrdered(gTabs.buttons) mutableCopy] ?: [NSMutableArray array];
+	}
+	return self;
+}
+
+- (void)viewDidLoad {
+	[super viewDidLoad];
+	[self setEditing:YES animated:NO];
+}
+
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return _rows.count; }
+
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
+	return gLayout == 2 ? nil : LTL(@"In layout 3, search always sits on its own at the right.", @"배치 3에선 검색이 항상 오른쪽에 따로 있어요.");
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
+	UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+	UIListContentConfiguration *c = UIListContentConfiguration.cellConfiguration;
+	c.text = _rows[ip.row].accessibilityLabel;
+	c.image = [_rows[ip.row] imageForState:UIControlStateNormal];
+	cell.contentConfiguration = c;
+	return cell;
+}
+
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tv editingStyleForRowAtIndexPath:(NSIndexPath *)ip { return UITableViewCellEditingStyleNone; }
+- (BOOL)tableView:(UITableView *)tv shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)ip { return NO; }
+
+- (void)tableView:(UITableView *)tv moveRowAtIndexPath:(NSIndexPath *)from toIndexPath:(NSIndexPath *)to {
+	UIButton *b = _rows[from.row];
+	[_rows removeObjectAtIndex:from.row];
+	[_rows insertObject:b atIndex:to.row];
+	[NSUserDefaults.standardUserDefaults setObject:[_rows valueForKey:@"tag"] forKey:kOrder];
+	[gTabs reload];
+}
+@end
+
+@interface LTSettings : NSObject
+@end
+@implementation LTSettings
++ (NSArray *)ttSections {
+	void (^apply)(id) = ^(id v) { [gTabs reload]; };
+	NSMutableArray *tints = [NSMutableArray array];
+	for (NSArray *t in LTTints()) [tints addObject:@[ t[0], LTL(t[1], t[2]) ]];
+	return @[
+		@{ @"items": @[ @{ @"type": @"choice", @"key": kLayout, @"default": @3, @"title": LTL(@"Layout", @"배치"),
+		                   @"options": @[
+			                   @[ @3, LTL(@"3", @"3개"), LTL(@"Tab bar, search and player apart", @"탭 바, 검색, 재생 바 따로") ],
+			                   @[ @2, LTL(@"2", @"2개"), LTL(@"Search at the right end of the tab bar", @"검색을 탭 바 오른쪽 끝으로") ],
+		                   ],
+		                   @"set": ^(id v) {
+			                   gLayout = [v integerValue] == 2 ? 2 : 3;
+			                   [gTabs reload];
+		                   } },
+		                @{ @"type": @"page", @"title": LTL(@"Tab Order", @"탭 순서"), @"page": ^UIViewController *{ return [LTOrderPage new]; } } ] },
+		@{ @"header": LTL(@"Look", @"모양"),
+		   @"items": @[
+			   @{ @"type": @"switch", @"key": kLabels, @"default": @YES, @"title": LTL(@"Tab names", @"탭 이름"), @"set": apply },
+			   @{ @"type": @"choice", @"key": kTint, @"default": @"", @"title": LTL(@"Selected tab color", @"선택한 탭 색"), @"options": tints, @"set": apply },
+			   @{ @"type": @"switch", @"key": kFold, @"default": @YES, @"title": LTL(@"Shrink while scrolling", @"스크롤하면 작게"),
+			      @"set": ^(id v) {
+				      gFold = [v boolValue];
+				      [gTabs applyFold];
+			      } },
+		   ] },
+	];
 }
 @end
 
@@ -348,6 +548,10 @@ static void hook_tabLayout(UIView *self, SEL _cmd) {
 
 static void (*orig_setBounds)(UIScrollView *, SEL, CGRect);
 static void hook_setBounds(UIScrollView *self, SEL _cmd, CGRect bounds) {
+	if (!gFold) {
+		orig_setBounds(self, _cmd, bounds);
+		return;
+	}
 	CGPoint offset = bounds.origin;
 	BOOL moved = fabs(self.bounds.origin.y - offset.y) > 0.01;
 	orig_setBounds(self, _cmd, bounds);
@@ -379,6 +583,9 @@ __attribute__((constructor)) static void LTInit(void) {
 		LTLog(@"iOS < 26, not loading");
 		return;
 	}
+	gFold = [LTPref(kFold, @YES) boolValue];
+	gLayout = [LTPref(kLayout, @3) integerValue] == 2 ? 2 : 3;
+	if (gLayout != [LTPref(kLayout, @3) integerValue]) [NSUserDefaults.standardUserDefaults removeObjectForKey:kLayout];
 	Class glass = objc_getClass("_TtC4WiMP15GlassTabBarView"), tabs = objc_getClass("_TtC4WiMP16CustomTabBarView");
 	if (!glass || !tabs) { LTLog(@"TIDAL classes missing (glass %@, tabs %@)", glass, tabs); return; }
 	LTHook(glass, @selector(viewDidLayoutSubviews), (IMP)hook_glassLayout, (IMP *)&orig_glassLayout);
