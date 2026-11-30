@@ -4,10 +4,6 @@
 
 static const CGFloat kPad = 14;
 
-static UIFont *RLFont(NSString *name, CGFloat size, UIFontWeight weight) {
-	return [UIFont fontWithName:name size:size] ?: [UIFont systemFontOfSize:size weight:weight];
-}
-
 static NSString *RLTrimEnd(NSString *s) {
 	NSRange r = [s rangeOfCharacterFromSet:NSCharacterSet.whitespaceCharacterSet.invertedSet options:NSBackwardsSearch];
 	return r.location == NSNotFound ? @"" : [s substringToIndex:NSMaxRange(r)];
@@ -24,6 +20,7 @@ static NSString *RLTrimEnd(NSString *s) {
 	CAGradientLayer *wipe;
 	CGFloat p, o;
 	double ws, we;
+	CGFloat a0, a1, inkL, inkR;
 }
 @end
 @implementation RLSlot
@@ -33,6 +30,7 @@ static NSString *RLTrimEnd(NSString *s) {
 @property (nonatomic, copy) NSArray<RLSlot *> *slots;
 @property (nonatomic, copy) NSDictionary *attrs;
 @property (nonatomic) CGFloat blur;
+@property (nonatomic) CGPoint origin;
 @end
 @implementation RLTextView
 - (void)drawRect:(CGRect)dirty {
@@ -48,7 +46,7 @@ static NSString *RLTrimEnd(NSString *s) {
 		CGContextClipToRect(ctx, self.bounds);
 		CGContextSetShadowWithColor(ctx, CGSizeMake(shift, 0), _blur, c.CGColor);
 	}
-	for (RLSlot *s in _slots) [s->text drawAtPoint:CGPointMake(s->rect.origin.x + kPad - shift, s->rect.origin.y + kPad) withAttributes:_attrs];
+	for (RLSlot *s in _slots) [s->text drawAtPoint:CGPointMake(s->rect.origin.x - _origin.x - shift, s->rect.origin.y - _origin.y) withAttributes:_attrs];
 	if (shift > 0) CGContextRestoreGState(ctx);
 }
 - (void)setBlur:(CGFloat)blur {
@@ -60,7 +58,7 @@ static NSString *RLTrimEnd(NSString *s) {
 
 static void RLSetWipe(RLSlot *s, CGFloat p) {
 	s->wipe.hidden = p <= 0;
-	CGFloat f = MIN(0.5, s->wipe.frame.size.height * 0.4 / MAX(1, s->wipe.frame.size.width));
+	CGFloat f = MIN(0.5, s->wipe.bounds.size.height * 0.4 / MAX(1, s->wipe.bounds.size.width));
 	CGFloat edge = -f + p * (1 + f);
 	s->wipe.locations = @[ @0, @(MAX(0, MIN(1, edge))), @(MAX(0, MIN(1, edge + f))), @1 ];
 }
@@ -80,43 +78,143 @@ static void RLSetOn(RLSlot *s, CGFloat o, BOOL animated) {
 
 @interface RLBlock : NSObject
 @property (nonatomic, readonly) CGFloat height;
-- (instancetype)initWithSyls:(NSArray<RLSyl *> *)syls font:(UIFont *)font width:(CGFloat)width right:(BOOL)right in:(UIView *)box y:(CGFloat)y;
+- (instancetype)initWithSyls:(NSArray<RLSyl *> *)syls font:(UIFont *)font width:(CGFloat)width right:(BOOL)right in:(UIView *)box y:(CGFloat)y rise:(NSInteger)rise;
 - (void)update:(double)t glow:(CGFloat)glow style:(NSInteger)style;
+- (void)move:(double)t on:(BOOL)on;
 - (void)setBlur:(CGFloat)blur;
 - (void)fadeOut;
 - (void)setDrawn:(BOOL)drawn;
 @end
 
+@interface RLPiece : NSObject {
+@public
+	RLTextView *base, *hi, *shine;
+	CGFloat dx, dy, sc, glow;
+}
+@end
+@implementation RLPiece
+@end
+
+// Rising Words, after the desktop plugin's karaoke-fx: sung words lift, long notes swell letter by letter
+@interface RLMotion : NSObject {
+@public
+	NSArray<RLPiece *> *pieces;
+	double start, spacing, hold, settle, run, swell, shine;
+	BOOL glyph, cjk;
+}
+@end
+@implementation RLMotion
+@end
+
+static const CGFloat kRLLift = -0.088;
+
+static NSCharacterSet *RLHanKana(void) {
+	static NSMutableCharacterSet *set;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		set = [NSMutableCharacterSet characterSetWithRange:NSMakeRange(0x3400, 0x4DC0 - 0x3400)];
+		[set addCharactersInRange:NSMakeRange(0x4E00, 0xA000 - 0x4E00)];
+		[set addCharactersInRange:NSMakeRange(0x3040, 0x3100 - 0x3040)];
+	});
+	return set;
+}
+
+static double RLOsc(double t) {
+	double w = sqrt(14 - 3.5 * 3.5);
+	return exp(-3.5 * t) * (cos(w * t) + 3.5 / w * sin(w * t));
+}
+
+static double RLRamp(double t, double settle) {
+	if (t <= 0) return 0;
+	double ph = 2 * M_PI * t / MAX(0.001, settle);
+	return 1 - (1 + ph) * exp(-ph);
+}
+
+static NSUInteger RLLetters(NSString *s) {
+	__block NSUInteger n = 0;
+	[s enumerateSubstringsInRange:NSMakeRange(0, s.length) options:NSStringEnumerationByComposedCharacterSequences | NSStringEnumerationSubstringNotRequired usingBlock:^(NSString *c, NSRange r, NSRange er, BOOL *st) { n++; }];
+	return n;
+}
+
+static BOOL RLGlyphWord(NSArray<RLSyl *> *word, BOOL bg) {
+	NSString *text = [[[word valueForKey:@"text"] componentsJoinedByString:@""] stringByReplacingOccurrencesOfString:@" " withString:@""];
+	double end = word.firstObject.start;
+	for (RLSyl *s in word) end = MAX(end, s.end);
+	NSUInteger n = RLLetters(text);
+	if ([text rangeOfCharacterFromSet:RLHanKana()].location != NSNotFound) return n > 1;
+	return !bg && end - word.firstObject.start >= 1 && n <= 7;
+}
+
+static void RLPlace(RLPiece *p, CGFloat dx, CGFloat dy, CGFloat sc, CGFloat glow, CGFloat ay) {
+	if (fabs(dx - p->dx) < 0.005 && fabs(dy - p->dy) < 0.005 && fabs(sc - p->sc) < 0.0002 && fabs(glow - p->glow) < 0.005) return;
+	p->dx = dx, p->dy = dy, p->sc = sc, p->glow = glow;
+	CATransform3D m = CATransform3DConcat(CATransform3DMakeScale(sc, sc, 1), CATransform3DMakeTranslation(dx, (1 - sc) * ay + dy, 0));
+	p->base.layer.transform = m;
+	p->hi.layer.transform = m;
+	p->shine.layer.transform = m;
+	p->shine.alpha = glow;
+}
+
 @implementation RLBlock {
 	NSMutableArray<RLSlot *> *_slots;
-	RLTextView *_base, *_hi;
+	NSArray<RLPiece *> *_pieces;
 	UIView *_glow;
+	NSArray<RLMotion *> *_motion;
+	CGFloat _em, _ay;
 	NSUInteger _gen;
 	BOOL _drawn;
 }
 
-static NSMutableArray<RLSlot *> *RLMeasure(NSArray<RLSyl *> *syls, NSDictionary *attrs, CGFloat width) {
+static NSMutableArray<RLSlot *> *RLMeasure(NSArray<RLSyl *> *syls, NSDictionary *attrs, CGFloat width, NSSet<RLSyl *> *letters) {
 	NSMutableString *all = [NSMutableString string];
 	NSMutableArray *starts = [NSMutableArray array];
 	for (RLSyl *s in syls) { [starts addObject:@(all.length)]; [all appendString:s.text]; }
-	CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:all attributes:attrs]);
+	NSMutableAttributedString *str = [[NSMutableAttributedString alloc] initWithString:all attributes:attrs];
+	for (NSNumber *k in starts)
+		if (k.unsignedIntegerValue) [str addAttribute:NSLigatureAttributeName value:@0 range:[all rangeOfComposedCharacterSequenceAtIndex:k.unsignedIntegerValue - 1]];
+	CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)str);
+	NSMutableIndexSet *heads = [NSMutableIndexSet indexSet];
+	for (id run in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
+		CFIndex n = CTRunGetGlyphCount((__bridge CTRunRef)run);
+		NSMutableData *idx = [NSMutableData dataWithLength:n * sizeof(CFIndex)], *gl = [NSMutableData dataWithLength:n * sizeof(CGGlyph)];
+		CTRunGetStringIndices((__bridge CTRunRef)run, CFRangeMake(0, 0), idx.mutableBytes);
+		CTRunGetGlyphs((__bridge CTRunRef)run, CFRangeMake(0, 0), gl.mutableBytes);
+		for (CFIndex g = 0; g < n; g++)
+			if (((CGGlyph *)gl.mutableBytes)[g] != 0xFFFF) [heads addIndex:((CFIndex *)idx.mutableBytes)[g]];
+	}
 	NSMutableArray<RLSlot *> *slots = [NSMutableArray array];
-	void (^add)(RLSyl *, NSUInteger, NSString *) = ^(RLSyl *syl, NSUInteger at, NSString *text) {
+	void (^add)(RLSyl *, NSUInteger, NSString *, NSUInteger, CGFloat) = ^(RLSyl *syl, NSUInteger at, NSString *text, NSUInteger from, CGFloat w) {
 		RLSlot *s = [RLSlot new];
 		s->syl = syl;
 		s->text = RLTrimEnd(text);
-		CGFloat x0 = CTLineGetOffsetForStringIndex(line, at, NULL);
-		s->textWidth = ceil(CTLineGetOffsetForStringIndex(line, at + s->text.length, NULL) - x0);
+		CGFloat x0 = CTLineGetOffsetForStringIndex(line, at, NULL), x1 = CTLineGetOffsetForStringIndex(line, at + s->text.length, NULL), base = CTLineGetOffsetForStringIndex(line, from, NULL);
+		s->textWidth = ceil(x1 - x0);
 		s->advance = CTLineGetOffsetForStringIndex(line, at + text.length, NULL) - x0;
+		s->a0 = w > 0 ? (x0 - base) / w : 0;
+		s->a1 = w > 0 ? (x1 - base) / w : 1;
+		s->inkR = s->textWidth;
+		if (s->text.length) {
+			CTLineRef one = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:s->text attributes:attrs]);
+			CGRect ink = CTLineGetBoundsWithOptions(one, kCTLineBoundsUseGlyphPathBounds);
+			CFRelease(one);
+			if (!CGRectIsEmpty(ink)) s->inkL = MIN(0, floor(CGRectGetMinX(ink))), s->inkR = MAX(s->textWidth, ceil(CGRectGetMaxX(ink)));
+		}
 		[slots addObject:s];
 	};
 	[syls enumerateObjectsUsingBlock:^(RLSyl *syl, NSUInteger i, BOOL *stop) {
 		NSUInteger at = [starts[i] unsignedIntegerValue];
-		CGFloat w = CTLineGetOffsetForStringIndex(line, at + RLTrimEnd(syl.text).length, NULL) - CTLineGetOffsetForStringIndex(line, at, NULL);
-		if (w > width && syl.text.length > 1)
-			[syl.text enumerateSubstringsInRange:NSMakeRange(0, syl.text.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *c, NSRange r, NSRange er, BOOL *st) { add(syl, at + r.location, c); }];
-		else
-			add(syl, at, syl.text);
+		NSString *trim = RLTrimEnd(syl.text);
+		CGFloat w = CTLineGetOffsetForStringIndex(line, at + trim.length, NULL) - CTLineGetOffsetForStringIndex(line, at, NULL);
+		if ((w > width || [letters containsObject:syl]) && trim.length > 1) {
+			__block NSUInteger from = 0;
+			[trim enumerateSubstringsInRange:NSMakeRange(0, trim.length) options:NSStringEnumerationByComposedCharacterSequences | NSStringEnumerationSubstringNotRequired usingBlock:^(NSString *c, NSRange r, NSRange er, BOOL *st) {
+				NSUInteger end = NSMaxRange(r);
+				if (end < trim.length && ![heads containsIndex:at + end]) return;
+				add(syl, at + from, end == trim.length ? [syl.text substringFromIndex:from] : [trim substringWithRange:NSMakeRange(from, end - from)], at, w);
+				from = end;
+			}];
+		} else
+			add(syl, at, syl.text, at, w);
 	}];
 	CFRelease(line);
 	return slots;
@@ -135,10 +233,21 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 	return w - row.lastObject.lastObject->advance + row.lastObject.lastObject->textWidth;
 }
 
-- (instancetype)initWithSyls:(NSArray<RLSyl *> *)syls font:(UIFont *)font width:(CGFloat)width right:(BOOL)right in:(UIView *)box y:(CGFloat)y0 {
+- (instancetype)initWithSyls:(NSArray<RLSyl *> *)syls font:(UIFont *)font width:(CGFloat)width right:(BOOL)right in:(UIView *)box y:(CGFloat)y0 rise:(NSInteger)rise {
 	if (!(self = [super init])) return nil;
-	NSDictionary *attrs = @{ NSFontAttributeName: font, NSKernAttributeName: @(-0.02 * font.pointSize) };
-	_slots = RLMeasure(syls, attrs, width);
+	NSDictionary *attrs = @{ NSFontAttributeName: font, NSKernAttributeName: @(RLNum(@"kern", -0.02) * font.pointSize) };
+	BOOL timed = NO;
+	for (RLSyl *s in syls) timed |= s.end - s.start > 0.01;
+	if (!timed) rise = 0;
+	NSMutableSet<RLSyl *> *letters = [NSMutableSet set];
+	NSMutableArray<RLSyl *> *group = [NSMutableArray array];
+	for (RLSyl *s in rise ? syls : @[]) {
+		[group addObject:s];
+		if (s != syls.lastObject && RLTrimEnd(s.text).length == s.text.length) continue;
+		if (RLGlyphWord(group, rise == 2)) [letters addObjectsFromArray:group];
+		[group removeAllObjects];
+	}
+	_slots = RLMeasure(syls, attrs, width, letters);
 
 	NSMutableArray<NSArray<RLSlot *> *> *words = [NSMutableArray array];
 	NSMutableArray<RLSlot *> *word = [NSMutableArray array];
@@ -146,11 +255,31 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 		[word addObject:s];
 		if (s->advance > s->textWidth + 0.5 || s == _slots.lastObject) { [words addObject:word]; word = [NSMutableArray array]; }
 	}
+	NSMutableArray<RLMotion *> *motion = [NSMutableArray array];
+	NSMutableArray<NSArray<RLSlot *> *> *moving = [NSMutableArray array];
 	for (NSArray<RLSlot *> *w in words) {
 		double we = w.firstObject->syl.start;
 		for (RLSlot *s in w) we = MAX(we, s->syl.end);
 		for (RLSlot *s in w) s->ws = w.firstObject->syl.start, s->we = we;
+		if (!rise) continue;
+		RLMotion *m = [RLMotion new];
+		m->start = w.firstObject->syl.start;
+		m->glyph = [letters containsObject:w.firstObject->syl];
+		if (m->glyph) {
+			m->cjk = [[[w valueForKey:@"text"] componentsJoinedByString:@""] rangeOfCharacterFromSet:RLHanKana()].location != NSNotFound;
+			double d = MAX(0.001, we - m->start), n = w.count, step = d / n * (m->cjk ? 0.4 : 0.35);
+			m->spacing = m->cjk ? MIN(MIN(step, 0.05), 0.2 / n) : MIN(step, 0.35);
+			m->hold = 2 * d / n;
+			m->settle = MIN(3, d);
+			m->swell = m->cjk ? 0 : MAX(0, MIN(1, d - 1));
+			m->shine = m->cjk ? 0 : 0.45 * MAX(0, MIN(1, (d - 1) / 0.5));
+			m->run = MAX(m->hold + 2 * m->settle, m->cjk ? 3 : 0);
+		}
+		[motion addObject:m];
+		[moving addObject:w];
 	}
+	_motion = motion.count ? motion : nil;
+	_em = font.pointSize;
 	NSMutableArray<NSMutableArray<NSArray<RLSlot *> *> *> *rows = [NSMutableArray arrayWithObject:[NSMutableArray array]];
 	CGFloat x = 0;
 	for (NSArray<RLSlot *> *w in words)
@@ -179,59 +308,93 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 	}
 	_height = y;
 
-	CGRect frame = CGRectMake(-kPad, y0 - kPad, width + 2 * kPad, y + 2 * kPad);
-	RLTextView *(^text)(CGFloat) = ^(CGFloat alpha) {
-		RLTextView *v = [[RLTextView alloc] initWithFrame:frame];
+	_ay = 0.3 * lineH;
+	_glow = [[UIView alloc] initWithFrame:CGRectMake(-kPad, y0 - kPad, width + 2 * kPad, y + 2 * kPad)];
+	_glow.userInteractionEnabled = NO;
+	_glow.layer.shadowColor = UIColor.whiteColor.CGColor;
+	_glow.layer.shadowOffset = CGSizeZero;
+	_glow.layer.shadowRadius = font.pointSize * 0.3;
+	RLTextView *(^text)(NSArray<RLSlot *> *, CGFloat, CGRect) = ^(NSArray<RLSlot *> *slots, CGFloat alpha, CGRect r) {
+		RLTextView *v = [[RLTextView alloc] initWithFrame:CGRectOffset(r, 0, y0)];
 		v.opaque = NO;
 		v.backgroundColor = UIColor.clearColor;
 		v.userInteractionEnabled = NO;
-		v.slots = self->_slots;
+		v.slots = slots;
+		v.origin = r.origin;
 		NSMutableDictionary *a = [attrs mutableCopy];
 		a[NSForegroundColorAttributeName] = [UIColor colorWithWhite:1 alpha:alpha];
 		v.attrs = a;
 		return v;
 	};
-	_base = text(0.3);
-	_hi = text(1);
-	_hi.frame = (CGRect){ CGPointZero, frame.size };
-	CALayer *mask = [CALayer layer];
-	mask.frame = _hi.bounds;
-	for (RLSlot *s in _slots) {
-		s->wipe = [CAGradientLayer layer];
-		s->wipe.frame = CGRectMake(s->rect.origin.x + kPad, s->rect.origin.y + kPad - (rowH - lineH) / 2, s->rect.size.width, rowH);
-		s->wipe.startPoint = CGPointMake(0, 0.5);
-		s->wipe.endPoint = CGPointMake(1, 0.5);
-		s->wipe.colors = @[ (id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor ];
-		RLSetWipe(s, 0);
-		s->wipe.opacity = 0;
-		[mask addSublayer:s->wipe];
+	CGFloat pad = ceil(0.25 * font.pointSize), spad = ceil(0.7 * font.pointSize);
+	NSMutableArray<RLPiece *> *pieces = [NSMutableArray array];
+	RLPiece *(^piece)(NSArray<RLSlot *> *, CGRect, BOOL) = ^RLPiece *(NSArray<RLSlot *> *slots, CGRect r, BOOL shine) {
+		RLPiece *p = [RLPiece new];
+		p->sc = 1;
+		p->base = text(slots, 0.3, r);
+		p->hi = text(slots, 1, r);
+		p->hi.frame = CGRectOffset(r, kPad, kPad);
+		CALayer *mask = [CALayer layer];
+		mask.frame = p->hi.bounds;
+		for (NSUInteger j = 0; j < slots.count; j++) {
+			RLSlot *s = slots[j];
+			BOOL openL = j == 0 || slots[j - 1]->advance > slots[j - 1]->textWidth + 0.5 || slots[j - 1]->rect.origin.y != s->rect.origin.y;
+			BOOL openR = j + 1 == slots.count || s->advance > s->textWidth + 0.5 || slots[j + 1]->rect.origin.y != s->rect.origin.y;
+			CGFloat l = openL ? s->inkL : 0, w = (openR ? s->inkR : s->textWidth) - l;
+			s->wipe = [CAGradientLayer layer];
+			s->wipe.frame = CGRectMake(s->rect.origin.x - r.origin.x + l, s->rect.origin.y - r.origin.y - (rowH - lineH) / 2, w, rowH);
+			s->wipe.startPoint = CGPointMake(0, 0.5);
+			s->wipe.endPoint = CGPointMake(1, 0.5);
+			s->wipe.colors = @[ (id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor ];
+			RLSetWipe(s, 0);
+			s->wipe.opacity = 0;
+			[mask addSublayer:s->wipe];
+		}
+		p->hi.layer.mask = mask;
+		[box addSubview:p->base];
+		[self->_glow addSubview:p->hi];
+		if (shine) {
+			p->shine = text(slots, 1, CGRectInset(r, pad - spad, pad - spad));
+			p->shine.blur = 0.3 * font.pointSize;
+			p->shine.alpha = 0;
+		}
+		[pieces addObject:p];
+		return p;
+	};
+	if (!motion.count) piece(_slots, CGRectMake(-kPad, -kPad, width + 2 * kPad, y + 2 * kPad), NO);
+	for (NSUInteger i = 0; i < motion.count; i++) {
+		RLMotion *m = motion[i];
+		NSMutableArray<RLPiece *> *mine = [NSMutableArray array];
+		for (id part in m->glyph ? (NSArray *)moving[i] : (NSArray *)@[ moving[i] ]) {
+			NSArray<RLSlot *> *slots = [part isKindOfClass:NSArray.class] ? part : @[ part ];
+			CGRect bb = CGRectNull;
+			for (RLSlot *s in slots) bb = CGRectUnion(bb, s->rect);
+			[mine addObject:piece(slots, CGRectInset(bb, -pad, -pad), m->shine > 0)];
+		}
+		m->pieces = mine;
 	}
-	_hi.layer.mask = mask;
-	_glow = [[UIView alloc] initWithFrame:frame];
-	_glow.userInteractionEnabled = NO;
-	_glow.layer.shadowColor = UIColor.whiteColor.CGColor;
-	_glow.layer.shadowOffset = CGSizeZero;
-	_glow.layer.shadowRadius = font.pointSize * 0.3;
-	[_glow addSubview:_hi];
-	[box addSubview:_base];
+	_pieces = pieces;
 	[box addSubview:_glow];
+	for (RLPiece *p in pieces)
+		if (p->shine) [box addSubview:p->shine];
 	_drawn = YES;
 	[self setDrawn:NO];
 	return self;
 }
 
 - (void)setBlur:(CGFloat)blur {
-	_base.blur = _hi.blur = blur;
+	for (RLPiece *p in _pieces) p->base.blur = p->hi.blur = blur;
 }
 
 - (void)setDrawn:(BOOL)drawn {
 	if (drawn == _drawn) return;
 	_drawn = drawn;
-	for (RLTextView *v in @[ _base, _hi ]) {
-		v.hidden = !drawn;
-		if (drawn) [v setNeedsDisplay];
-		else v.layer.contents = nil;
-	}
+	for (RLPiece *p in _pieces)
+		for (RLTextView *v in p->shine ? @[ p->base, p->hi, p->shine ] : @[ p->base, p->hi ]) {
+			v.hidden = !drawn;
+			if (drawn) [v setNeedsDisplay];
+			else v.layer.contents = nil;
+		}
 }
 
 - (void)update:(double)t glow:(CGFloat)glow style:(NSInteger)style {
@@ -245,6 +408,7 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 		if (style >= 2) {
 			double len = s->syl.end - s->syl.start;
 			p = len > 0.01 ? MAX(0, MIN(1, (t - s->syl.start) / len)) : (t >= s->syl.start ? 1 : 0);
+			if (s->a1 - s->a0 < 0.999) p = MAX(0, MIN(1, (p - s->a0) / MAX(0.001, s->a1 - s->a0)));
 		} else if (style == 1)
 			o = t >= s->ws && (t <= s->we || s->we - s->ws < 0.01);
 		lit |= p > 0 && o > 0;
@@ -252,6 +416,35 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 		if (o != s->o) RLSetOn(s, o, style < 2);
 	}
 	_glow.layer.shadowOpacity = lit ? glow : 0;
+	[CATransaction commit];
+}
+
+- (void)move:(double)t on:(BOOL)on {
+	if (!_motion) return;
+	CGFloat em = _em;
+	[CATransaction begin];
+	[CATransaction setDisableActions:YES];
+	for (RLMotion *w in _motion) {
+		double since = on ? t - w->start : -1;
+		NSUInteger n = w->pieces.count;
+		for (NSUInteger i = 0; i < n; i++) {
+			CGFloat dx = 0, dy = 0, sc = 1, shine = 0;
+			if (since >= 0 && !w->glyph) dy = kRLLift * em * (since >= 2 ? 1 : 1 - RLOsc(since));
+			else if (since >= 0) {
+				double u = since - (i + 1) * w->spacing, rise = u >= w->run, bump = 0;
+				if (u > 0 && u < w->run) {
+					rise = w->cjk ? 1 - RLOsc(u) : RLRamp(u, w->settle);
+					bump = RLRamp(u, w->settle) * (1 - RLRamp(u - w->hold, w->settle));
+					double k = u / w->run;
+					shine = w->shine * (k < 0.15 ? k / 0.15 * 0.8 : k < 0.3 ? 0.8 + (k - 0.15) / 0.15 * 0.2 : k < 0.6 ? 1 - (k - 0.3) / 0.3 * 0.7 : 0.3 * (1 - k) / 0.4);
+				}
+				dx = (i - (n - 1) / 2.0) * 0.05 * w->swell * bump * em;
+				dy = (kRLLift * rise - 0.0625 * w->swell * bump) * em;
+				sc = 1 + 0.1 * w->swell * bump;
+			}
+			RLPlace(w->pieces[i], dx, dy, sc, shine, _ay);
+		}
+	}
 	[CATransaction commit];
 }
 
@@ -278,6 +471,7 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 @property (nonatomic) BOOL active;
 @property (nonatomic, readonly) CGFloat height;
 - (void)update:(double)t glow:(CGFloat)glow style:(NSInteger)style;
+- (void)move:(double)t on:(BOOL)on;
 - (void)setDrawn:(BOOL)drawn;
 - (void)setBlurEm:(CGFloat)em;
 - (BOOL)refreshTr;
@@ -292,28 +486,38 @@ static UIViewPropertyAnimator *RLEase(NSTimeInterval d, void (^animations)(void)
 
 @implementation RLLineView {
 	RLBlock *_main, *_bgBlock, *_trBlock;
-	UIView *_bgBox, *_trBox;
+	UIView *_mainBox, *_bgBox, *_trBox;
 	NSArray<RLSyl *> *_tr;
 	CGFloat _bgH, _trH, _trPad, _size, _blur;
+	BOOL _above;
 }
+
+static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y), v.frame.size }; }
 
 - (instancetype)initWithLine:(RLLine *)line width:(CGFloat)width size:(CGFloat)size {
 	if ((self = [super initWithFrame:CGRectZero])) {
 		_line = line;
 		_size = size;
-		_main = [[RLBlock alloc] initWithSyls:line.main font:RLFont(@"SquareSansDisplay-Bold", size, UIFontWeightBold) width:width right:line.right in:self y:0];
+		BOOL rise = RLBool(@"rise", YES);
+		_above = RLNum(@"trPos", 0) > 0;
+		_mainBox = [[UIView alloc] init];
+		_mainBox.userInteractionEnabled = NO;
+		_main = [[RLBlock alloc] initWithSyls:line.main font:RLLyricFont(RLFontMain, size) width:width right:line.right in:_mainBox y:0 rise:rise];
+		_mainBox.frame = CGRectMake(0, 0, width, _main.height);
+		[self addSubview:_mainBox];
 		if (line.bg.count) {
 			CGFloat bgSize = size * 0.55, pad = round(bgSize * 0.15);
 			_bgBox = [[UIView alloc] init];
 			_bgBox.userInteractionEnabled = NO;
 			_bgBox.alpha = 0;
-			_bgBlock = [[RLBlock alloc] initWithSyls:line.bg font:RLFont(@"SquareSansText-SemiBold", bgSize, UIFontWeightSemibold) width:width right:line.right in:_bgBox y:0];
-			_bgBox.frame = CGRectMake(0, _main.height + pad, width, _bgBlock.height);
+			_bgBlock = [[RLBlock alloc] initWithSyls:line.bg font:RLLyricFont(RLFontBg, bgSize) width:width right:line.right in:_bgBox y:0 rise:rise ? 2 : 0];
+			_bgBox.frame = CGRectMake(0, 0, width, _bgBlock.height);
 			[self addSubview:_bgBox];
 			_bgH = pad + _bgBlock.height;
 		}
 		_tr = RLTrFor(line);
 		if (_tr.count) [self addTr:width];
+		[self placeBoxes];
 		self.layer.anchorPoint = CGPointMake(line.right ? 1 : 0, 0.5);
 		self.bounds = CGRectMake(0, 0, width, _main.height + _trH);
 		self.alpha = 0.7;
@@ -327,13 +531,20 @@ static UIViewPropertyAnimator *RLEase(NSTimeInterval d, void (^animations)(void)
 	_trPad = round(trSize * 0.3);
 	_trBox = [[UIView alloc] init];
 	_trBox.userInteractionEnabled = NO;
-	_trBlock = [[RLBlock alloc] initWithSyls:_tr font:RLFont(@"SquareSansText-SemiBold", trSize, UIFontWeightSemibold) width:width right:_line.right in:_trBox y:0];
-	_trBox.frame = CGRectMake(0, _main.height + (_active ? _bgH : 0) + _trPad, width, _trBlock.height);
+	_trBlock = [[RLBlock alloc] initWithSyls:_tr font:RLLyricFont(RLFontTr, trSize) width:width right:_line.right in:_trBox y:0 rise:0];
+	_trBox.frame = CGRectMake(0, 0, width, _trBlock.height);
 	[self addSubview:_trBox];
 	_trH = _trPad + _trBlock.height;
 }
 
-// A translation that lands later slides down out of its line instead of every line being rebuilt
+- (void)placeBoxes {
+	CGFloat top = _above ? _trH : 0;
+	RLMoveY(_mainBox, top);
+	RLMoveY(_bgBox, top + _main.height + _bgH - _bgBlock.height);
+	RLMoveY(_trBox, _above ? 0 : _main.height + (_active ? _bgH : 0) + _trPad);
+}
+
+// A translation that lands later slides out of its line instead of every line being rebuilt
 - (BOOL)refreshTr {
 	NSArray<RLSyl *> *tr = RLTrFor(_line);
 	if (tr == _tr || (!tr.count && !_tr.count)) return NO;
@@ -343,15 +554,22 @@ static UIViewPropertyAnimator *RLEase(NSTimeInterval d, void (^animations)(void)
 	_trBox = nil;
 	_trBlock = nil;
 	_trH = 0;
-	if (!tr.count) return YES;
+	if (!tr.count) {
+		RLEase(0.5, ^{ [self placeBoxes]; });
+		return YES;
+	}
+	CGFloat mainY = _mainBox.frame.origin.y, bgY = _bgBox.frame.origin.y;
 	[self addTr:self.bounds.size.width];
 	[_trBlock setBlur:_blur];
 	UIView *box = _trBox;
-	CGRect to = box.frame;
-	box.frame = CGRectOffset(to, 0, -_trPad - round(to.size.height * 0.6));
+	[self placeBoxes];
+	CGFloat dy = _trPad + round(box.frame.size.height * 0.6);
+	RLMoveY(box, box.frame.origin.y + (_above ? dy : -dy));
+	RLMoveY(_mainBox, mainY);
+	RLMoveY(_bgBox, bgY);
 	box.alpha = 0;
 	RLEase(0.5, ^{
-		box.frame = to;
+		[self placeBoxes];
 		box.alpha = 1;
 	});
 	return YES;
@@ -361,6 +579,11 @@ static UIViewPropertyAnimator *RLEase(NSTimeInterval d, void (^animations)(void)
 	[_main update:t glow:glow style:style];
 	[_bgBlock update:t glow:glow style:style];
 	[_trBlock update:t glow:0 style:style];
+}
+
+- (void)move:(double)t on:(BOOL)on {
+	[_main move:t on:on];
+	[_bgBlock move:t on:on];
 }
 
 // Plugin's "filter: blur(Nem)" on inactive lines. CALayer.filters is not supported on iOS
@@ -388,11 +611,10 @@ static UIViewPropertyAnimator *RLEase(NSTimeInterval d, void (^animations)(void)
 		self.transform = active ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.96, 0.96);
 	} completion:nil];
 	if (!active) { [_main fadeOut]; [_bgBlock fadeOut]; [_trBlock fadeOut]; }
-	UIView *bg = _bgBox, *tr = _trBox;
-	CGFloat trY = _main.height + (active ? _bgH : 0) + _trPad;
-	if (bg || tr) RLEase(0.5, ^{
+	UIView *bg = _bgBox;
+	if (bg || _trBox) RLEase(0.5, ^{
 		bg.alpha = active;
-		tr.frame = (CGRect){ CGPointMake(0, trY), tr.frame.size };
+		[self placeBoxes];
 	});
 }
 
@@ -462,6 +684,7 @@ static double RLSmooth(double p) {
 @interface RLSettingsViewController : UIViewController
 @end
 
+
 @implementation RLSettingsViewController {
 	UIStackView *_stack;
 	UILabel *_offsetLabel;
@@ -469,8 +692,12 @@ static double RLSmooth(double p) {
 
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
-	self.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+	if (@available(iOS 26.0, *)) self.view.backgroundColor = nil;
+	else self.view.backgroundColor = UIColor.systemGroupedBackgroundColor;
+	__weak typeof(self) weakClose = self;
+	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+		[weakClose dismissViewControllerAnimated:YES completion:nil];
+	}]];
 	UIScrollView *scroll = [UIScrollView new];
 	scroll.translatesAutoresizingMaskIntoConstraints = NO;
 	[self.view addSubview:scroll];
@@ -480,7 +707,7 @@ static double RLSmooth(double p) {
 	_stack.translatesAutoresizingMaskIntoConstraints = NO;
 	[scroll addSubview:_stack];
 	[NSLayoutConstraint activateConstraints:@[
-		[scroll.topAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.topAnchor],
+		[scroll.topAnchor constraintEqualToAnchor:self.view.topAnchor],
 		[scroll.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
 		[scroll.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
 		[scroll.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
@@ -490,14 +717,12 @@ static double RLSmooth(double p) {
 		[_stack.trailingAnchor constraintEqualToAnchor:scroll.frameLayoutGuide.trailingAnchor constant:-22],
 	]];
 	[self build];
+	[NSNotificationCenter.defaultCenter addObserver:self selector:@selector(build) name:@"TTSettingsChanged" object:nil];
 }
 
 - (void)build {
 	for (UIView *v in _stack.arrangedSubviews) [v removeFromSuperview];
-	UILabel *title = [UILabel new];
-	title.text = RLL(@"Perigee Lyrics", @"Perigee 가사");
-	title.font = [UIFont systemFontOfSize:22 weight:UIFontWeightBold];
-	[_stack addArrangedSubview:title];
+	self.title = RLL(@"Perigee Lyrics", @"Perigee 가사");
 	UISegmentedControl *lang = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Auto", @"자동"), @"English", @"한국어" ]];
 	lang.selectedSegmentIndex = (NSInteger)RLNum(@"lang", 0);
 	[lang addAction:[UIAction actionWithHandler:^(UIAction *a) {
@@ -508,10 +733,46 @@ static double RLSmooth(double p) {
 	[self row:RLL(@"Language", @"언어") control:lang];
 
 	[self toggle:@"enabled" title:RLL(@"Use Perigee Lyrics", @"Perigee 가사 사용") def:YES];
+	NSString *song = RLStore.shared.title, *by = RLStore.shared.artist, *now = RLSourceName(RLStore.shared.lines);
+	if (song && by && now) {
+		NSString *autoWord = RLL(@"Auto", @"자동");
+		UIButtonConfiguration *pc = [UIButtonConfiguration grayButtonConfiguration];
+		pc.title = [RLSourceLabel(RLPicked(song, by)) isEqualToString:now] ? now : [NSString stringWithFormat:@"%@ (%@)", autoWord, now];
+		UIButton *src = [UIButton buttonWithConfiguration:pc primaryAction:nil];
+		__weak UIButton *weakSrc = src;
+		void (^use)(NSString *, NSString *) = ^(NSString *source, NSString *label) {
+			RLPick(song, by, source);
+			[RLStore.shared refresh];
+			UIButtonConfiguration *c = weakSrc.configuration;
+			c.title = label;
+			weakSrc.configuration = c;
+		};
+		src.menu = [UIMenu menuWithChildren:@[ [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+			RLProviders(song, by, ^(NSArray<NSString *> *sources, NSString *autoSource) {
+				NSString *picked = RLPicked(song, by), *autoName = RLSourceLabel(autoSource);
+				UIAction *a = [UIAction actionWithTitle:autoWord image:nil identifier:nil handler:^(UIAction *x) {
+					use(nil, autoName ? [NSString stringWithFormat:@"%@ (%@)", autoWord, autoName] : autoWord);
+				}];
+				a.subtitle = autoName;
+				a.state = [sources containsObject:picked ?: @""] ? UIMenuElementStateOff : UIMenuElementStateOn;
+				NSMutableArray<UIMenuElement *> *items = [NSMutableArray arrayWithObject:a];
+				for (NSString *s in sources) {
+					UIAction *p = [UIAction actionWithTitle:RLSourceLabel(s) image:nil identifier:nil handler:^(UIAction *x) { use(s, RLSourceLabel(s)); }];
+					p.state = [s isEqualToString:picked] ? UIMenuElementStateOn : UIMenuElementStateOff;
+					[items addObject:p];
+				}
+				completion(items);
+			});
+		}] ]];
+		src.showsMenuAsPrimaryAction = YES;
+		[self row:RLL(@"Lyrics Provider", @"가사 제공자") control:src];
+	}
 	[self toggle:@"backdrop" title:RLL(@"Custom Backdrop (Kawarp)", @"배경 효과 (Kawarp)") def:YES];
 	[self toggle:@"motion" title:RLL(@"Animate Backdrop", @"배경 움직임") def:YES];
 	[self toggle:@"fadeTint" title:RLL(@"Auto Bottom Fade Color", @"하단 그라데이션 색 자동 선택") def:YES];
-	[self toggle:@"animCover" title:RLL(@"Animated Covers (Apple Music)", @"움직이는 앨범 커버 (Apple Music)") def:YES];
+	[self toggle:@"animCover" title:RLL(@"Animated Covers", @"움직이는 앨범 커버") def:YES];
+	[self toggle:@"artistArt" title:RLL(@"Artist Logos & Banners", @"아티스트 로고와 배너") def:YES];
+	[self toggle:@"canvas" title:@"Spotify Canvas" def:YES];
 	[self toggle:@"romanize" title:RLL(@"Romanize Lyrics", @"로마자 표기") def:NO];
 	[self toggle:@"tr" title:RLL(@"Show Translation", @"번역 표시") def:NO];
 	NSLocale *names = [NSLocale localeWithLocaleIdentifier:RLL(@"en", @"ko")];
@@ -529,6 +790,13 @@ static double RLSmooth(double p) {
 	trLang.showsMenuAsPrimaryAction = YES;
 	trLang.changesSelectionAsPrimaryAction = YES;
 	[self row:RLL(@"Translation Language", @"번역 언어") control:trLang];
+	UISegmentedControl *trPos = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Below", @"아래"), RLL(@"Above", @"위") ]];
+	trPos.selectedSegmentIndex = RLNum(@"trPos", 0) > 0;
+	[trPos addAction:[UIAction actionWithHandler:^(UIAction *a) {
+		RLSet(@"trPos", @(((UISegmentedControl *)a.sender).selectedSegmentIndex));
+		RLSettingsChanged(@"trPos");
+	}] forControlEvents:UIControlEventValueChanged];
+	[self row:RLL(@"Translation Position", @"번역 위치") control:trPos];
 	UITextField *spicy = [UITextField new];
 	spicy.placeholder = @"sl_pk_…";
 	spicy.text = [RLDefaults stringForKey:@"rl.spicyKey"];
@@ -557,20 +825,36 @@ static double RLSmooth(double p) {
 	spicyNote.numberOfLines = 0;
 	spicyNote.text = refused ? [NSString stringWithFormat:RLL(@"Key rejected (%@). In the dashboard, client access must allow \"No origin header\".", @"키가 거절됐어요 (%@). 대시보드의 client access에서 \"No origin header\"를 허용해야 해요."), refused]
 		: [spicyKey hasPrefix:@"sl_sk_"] ? RLL(@"That's a secret key. Paste the publishable key (sl_pk_…).", @"secret 키예요. publishable 키(sl_pk_…)를 넣어주세요.")
+		: RLHasDefaultSpicyKey() ? (spicyKey.length ? RLL(@"Using the key you entered. Clear it to use the built-in one.", @"직접 입력한 키를 쓰는 중이에요. 지우면 기본 키를 써요.") : RLL(@"Using the built-in key. Paste your own to replace it.", @"기본 키를 쓰는 중이에요. 바꾸려면 본인 키를 넣으세요."))
 		: RLL(@"Optional. Needs a free key of your own: developers.spicylyrics.org → create an application → turn on client access with \"No origin header\" allowed → paste the publishable key.", @"선택 사항. 본인 무료 키가 필요해요: developers.spicylyrics.org에서 앱 만들기 → client access 켜고 \"No origin header\" 허용 → publishable 키 붙여넣기.");
 	[_stack addArrangedSubview:spicyNote];
 	[self toggle:@"blurInactive" title:RLL(@"Blur Inactive", @"비활성 줄 흐리게") def:YES];
 	[self toggle:@"dots" title:RLL(@"Dots During Instrumental Breaks", @"간주 중 점 표시") def:YES];
+	[self toggle:@"brackets" title:RLL(@"Bracketed Ad-libs & Duets", @"괄호 속 애드리브와 듀엣 분리") def:YES];
+	[self toggle:@"duetVoice" title:RLL(@"Split Duets by Voice", @"목소리로 듀엣 나누기") def:YES];
+	[self toggle:@"rise" title:RLL(@"Rising Words (Syllable style)", @"단어 떠오름 효과 (음절 스타일)") def:YES];
+	[self toggle:@"realStars" title:RLL(@"Real Constellations (Constellations style)", @"실제 별자리 (별자리 스타일)") def:YES];
 	[self toggle:@"bounce" title:RLL(@"Staggered Scroll (lines follow one by one)", @"줄이 하나씩 따라오는 스크롤") def:YES];
 	[self toggle:@"replayOnRecord" title:RLL(@"Restart from 0 when screen recording starts", @"화면 녹화 시작하면 처음부터 다시 재생") def:NO];
 	[self toggle:@"shakeOpen" title:RLL(@"Shake to Open Settings", @"흔들어서 설정 열기") def:YES];
 	[self toggle:@"holdOpen" title:RLL(@"Long Press Lyrics Button to Open Settings", @"가사 버튼 꾹 눌러서 설정 열기") def:YES];
-	UISegmentedControl *style = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Line", @"줄"), RLL(@"Word", @"단어"), RLL(@"Syllable", @"음절") ]];
+	UISegmentedControl *style = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Line", @"줄"), RLL(@"Word", @"단어"), RLL(@"Syllable", @"음절"), RLL(@"Stars", @"별자리"), RLL(@"Ink", @"한 줄") ]];
 	style.selectedSegmentIndex = (NSInteger)RLNum(@"style", 2);
-	[style addAction:[UIAction actionWithHandler:^(UIAction *a) { RLSet(@"style", @(((UISegmentedControl *)a.sender).selectedSegmentIndex)); }] forControlEvents:UIControlEventValueChanged];
+	[style addAction:[UIAction actionWithHandler:^(UIAction *a) {
+		RLSet(@"style", @(((UISegmentedControl *)a.sender).selectedSegmentIndex));
+		RLSettingsChanged(@"style");
+	}] forControlEvents:UIControlEventValueChanged];
 	[self row:RLL(@"Lyrics Style", @"가사 스타일") control:style];
 	[self slider:@"glow" title:RLL(@"Text Glow", @"글로우") min:0 max:1 def:0.6];
 	[self slider:@"fontScale" title:RLL(@"Font Size (vs. original)", @"글자 크기 (원본 대비)") min:0.7 max:1.5 def:1.14];
+	UIButtonConfiguration *fc = [UIButtonConfiguration grayButtonConfiguration];
+	fc.title = RLFontName(RLFontMain);
+	__weak typeof(self) weakFont = self;
+	[self row:RLL(@"Fonts", @"폰트") control:[UIButton buttonWithConfiguration:fc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+		UISheetPresentationController *sheet = weakFont.navigationController.sheetPresentationController;
+		[sheet animateChanges:^{ sheet.selectedDetentIdentifier = UISheetPresentationControllerDetentIdentifierLarge; }];
+		[weakFont.navigationController pushViewController:RLFontPage() animated:YES];
+	}]]];
 
 	UIStepper *st = [UIStepper new];
 	st.minimumValue = -2000;
@@ -593,6 +877,13 @@ static double RLSmooth(double p) {
 		[weakReload dismissViewControllerAnimated:YES completion:nil];
 	}]]];
 
+	UIButtonConfiguration *canvasConf = [UIButtonConfiguration grayButtonConfiguration];
+	canvasConf.title = RLL(@"Reload Canvas", @"Canvas 다시 받기");
+	[_stack addArrangedSubview:[UIButton buttonWithConfiguration:canvasConf primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+		RLCanvasReload();
+		[weakReload dismissViewControllerAnimated:YES completion:nil];
+	}]]];
+
 	UIButtonConfiguration *pc = [UIButtonConfiguration grayButtonConfiguration];
 	pc.title = RLL(@"Replay from Start (for recording)", @"처음부터 다시 재생 (녹화용)");
 	[_stack addArrangedSubview:[UIButton buttonWithConfiguration:pc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
@@ -606,12 +897,25 @@ static double RLSmooth(double p) {
 	[_stack addArrangedSubview:[UIButton buttonWithConfiguration:rc primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [weakSelf confirmReset]; }]]];
 
 	UILabel *hint = [UILabel new];
-	hint.text = [RLL(@"Lyrics late? Tap +. Early? Tap −. Shake the device to open this sheet.", @"가사가 늦으면 +, 빠르면 −. 기기를 흔들면 이 창이 열려요.") stringByAppendingFormat:@"\nLyrics: Unison, BiniLyrics, Musixmatch, Spicy Lyrics · Translations: Musixmatch, NAVER VIBE, NetEase%@",
-		RLSourceName(RLStore.shared.lines) ? [RLL(@"\nThis song: ", @"\n이 곡: ") stringByAppendingString:RLSourceName(RLStore.shared.lines)] : @""];
+	hint.text = RLL(@"Lyrics late? Tap +. Early? Tap −. Shake the device to open this sheet.", @"가사가 늦으면 +, 빠르면 −. 기기를 흔들면 이 창이 열려요.");
 	hint.numberOfLines = 0;
 	hint.font = [UIFont systemFontOfSize:13];
 	hint.textColor = UIColor.secondaryLabelColor;
 	[_stack addArrangedSubview:hint];
+
+	UILabel *logTitle = [UILabel new];
+	logTitle.text = RLL(@"Recent log", @"최근 로그");
+	logTitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+	logTitle.textColor = UIColor.secondaryLabelColor;
+	[_stack addArrangedSubview:logTitle];
+	UITextView *log = [UITextView new];
+	log.editable = NO;
+	log.scrollEnabled = NO;
+	log.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
+	log.backgroundColor = UIColor.tertiarySystemFillColor;
+	log.layer.cornerRadius = 8;
+	log.text = [[[RLLogLines() reverseObjectEnumerator] allObjects] componentsJoinedByString:@"\n"] ?: @"";
+	[_stack addArrangedSubview:log];
 
 	UIButtonConfiguration *cc = [UIButtonConfiguration plainButtonConfiguration];
 	cc.title = RLL(@"Based on Radiant Lyrics (radiant-lyrics.org) by meowarex", @"meowarex의 Radiant Lyrics (radiant-lyrics.org) 기반");
@@ -627,20 +931,6 @@ static double RLSmooth(double p) {
 	}]];
 	credit.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeading;
 	[_stack addArrangedSubview:credit];
-
-	UILabel *logTitle = [UILabel new];
-	logTitle.text = RLL(@"Recent log", @"최근 로그");
-	logTitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-	logTitle.textColor = UIColor.secondaryLabelColor;
-	[_stack addArrangedSubview:logTitle];
-	UITextView *log = [UITextView new];
-	log.editable = NO;
-	log.scrollEnabled = NO;
-	log.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-	log.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-	log.layer.cornerRadius = 8;
-	log.text = [[[RLLogLines() reverseObjectEnumerator] allObjects] componentsJoinedByString:@"\n"] ?: @"";
-	[_stack addArrangedSubview:log];
 }
 
 void RLResetSettings(void) {
@@ -734,6 +1024,7 @@ void RLResetSettings(void) {
 	double _lastUserScroll;
 	CADisplayLink *_link;
 	UITextView *_credit;
+	UIView<RLStage> *_stage;
 }
 
 static void RLTextLayers(CALayer *layer, CALayer *root, NSMutableArray<NSValue *> *out, int depth) {
@@ -758,7 +1049,7 @@ static BOOL RLMeasureNative(UIScrollView *tidal, CGFloat *size, CGFloat *margin)
 	for (NSNumber *h in heights)
 		if ([heights countForObject:h] >= 3 && (!line || h.doubleValue < line)) line = h.doubleValue;
 	NSString *sample = [[RLStore.shared.lines.firstObject.main valueForKey:@"text"] componentsJoinedByString:@""];
-	CGFloat ratio = ceil([sample.length ? sample : @"Ag" sizeWithAttributes:@{ NSFontAttributeName: RLFont(@"SquareSansDisplay-Bold", 100, UIFontWeightBold) }].height) / 100;
+	CGFloat ratio = ceil([sample.length ? sample : @"Ag" sizeWithAttributes:@{ NSFontAttributeName: [UIFont fontWithName:@"SquareSansDisplay-Bold" size:100] ?: [UIFont systemFontOfSize:100 weight:UIFontWeightBold] }].height) / 100;
 	CGFloat s = line / ratio;
 	RLLog(@"native lyrics: %lu layers, line height %.1f -> font %.1f, margin %.1f", (unsigned long)rects.count, line, s, minX);
 	if (s < 16 || s > 48) return NO;
@@ -865,6 +1156,7 @@ static RLLyricsView *gCache;
 	// TIDAL's SwiftUI controls aren't UIViews above us, so only claim touches between the mask's fades
 	CGFloat h = self.bounds.size.height;
 	if (point.y < [_fade.locations[1] doubleValue] * h || point.y > [_fade.locations[2] doubleValue] * h) return nil;
+	if (_stage) return _credit && CGRectContainsPoint(_credit.frame, point) ? [super hitTest:point withEvent:event] : nil;
 	UIView *hit = [super hitTest:point withEvent:event];
 	if (!hit || _scroll.isDecelerating) return hit;
 	CGPoint p = [self convertPoint:point toView:_scroll];
@@ -888,6 +1180,9 @@ static RLLyricsView *gCache;
 	_dots = nil;
 	[_credit removeFromSuperview];
 	_credit = nil;
+	[_stage removeFromSuperview];
+	_stage = nil;
+	_scroll.hidden = NO;
 	_brk = -1;
 	_brkOpen = NO;
 	_focus = -2;
@@ -896,30 +1191,43 @@ static RLLyricsView *gCache;
 	if (!_lines.count || _builtSize.width <= 0) { _scroll.contentSize = CGSizeZero; return; }
 
 	CGFloat size = _nativeSize * RLNum(@"fontScale", 1.14), margin = _nativeMargin, width = _builtSize.width - 2 * margin;
-	_gap = _nativeSize * 1.145;
-	for (RLLine *line in _lines) {
-		RLLineView *lv = [[RLLineView alloc] initWithLine:line width:width size:size];
-		lv.layer.position = CGPointMake(line.right ? margin + width : margin, 0);
-		[_scroll addSubview:lv];
-		[_lineViews addObject:lv];
+	_gap = _nativeSize * 1.145 * RLNum(@"lineGap", 1);
+	NSInteger style = (NSInteger)RLNum(@"style", 2);
+	if (style >= 3 && !_unsynced) {
+		RLStore *st = RLStore.shared;
+		_stage = style == 3 ? RLStarsMake(_lines, self.bounds) : RLInkMake(_lines, self.bounds, st.duration, [NSString stringWithFormat:@"%@\n%@", st.title, st.artist]);
+		_stage.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+		[self insertSubview:_stage aboveSubview:_scroll];
+		_scroll.hidden = YES;
+	} else {
+		for (RLLine *line in _lines) {
+			RLLineView *lv = [[RLLineView alloc] initWithLine:line width:width size:size];
+			lv.layer.position = CGPointMake(line.right ? margin + width : margin, 0);
+			[_scroll addSubview:lv];
+			[_lineViews addObject:lv];
+		}
+		_dots = [[RLDotsView alloc] initWithSize:size];
+		_dots.hidden = YES;
+		[_scroll addSubview:_dots];
 	}
-	_dots = [[RLDotsView alloc] initWithSize:size];
-	_dots.hidden = YES;
-	[_scroll addSubview:_dots];
 	NSAttributedString *credit = RLCredit(_lines);
 	if (credit) {
 		NSMutableAttributedString *text = [credit mutableCopy];
-		[text addAttributes:@{ NSFontAttributeName: RLFont(@"SquareSansText-SemiBold", 13, UIFontWeightSemibold), NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:0.5] } range:NSMakeRange(0, text.length)];
+		[text addAttributes:@{ NSFontAttributeName: RLLyricFont(RLFontCredit, 12), NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:0.4] } range:NSMakeRange(0, text.length)];
 		_credit = [UITextView new];
 		_credit.editable = NO;
 		_credit.scrollEnabled = NO;
 		_credit.backgroundColor = UIColor.clearColor;
 		_credit.textContainerInset = UIEdgeInsetsZero;
 		_credit.textContainer.lineFragmentPadding = 0;
-		_credit.linkTextAttributes = @{ NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:0.75], NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle) };
+		_credit.linkTextAttributes = @{ NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:0.5], NSUnderlineStyleAttributeName: @(NSUnderlineStyleSingle) };
 		_credit.attributedText = text;
-		_credit.frame = CGRectMake(margin, 0, width, [_credit sizeThatFits:CGSizeMake(width, CGFLOAT_MAX)].height);
-		[_scroll addSubview:_credit];
+		// sizeThatFits on an unsized UITextView is too tall and lifts the credit mid-screen
+		CGFloat creditH = ceil([text boundingRectWithSize:CGSizeMake(width, CGFLOAT_MAX) options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading context:nil].size.height);
+		_credit.frame = CGRectMake(margin, 0, width, creditH);
+		// don't clip fallback glyphs
+		_credit.clipsToBounds = NO;
+		[_stage ? self : _scroll addSubview:_credit];
 	}
 	[self relayout];
 	[self tick];
@@ -942,6 +1250,14 @@ static RLLyricsView *gCache;
 }
 
 - (void)relayout {
+	if (_stage) {
+		CGRect f = _credit.frame;
+		UIWindow *w = self.window;
+		CGFloat bottom = [_fade.locations[2] doubleValue] * self.bounds.size.height;
+		if (w) bottom = MIN(bottom, [self convertPoint:CGPointMake(0, w.bounds.size.height - w.safeAreaInsets.bottom - 52) fromView:nil].y);
+		_credit.frame = (CGRect){ CGPointMake(f.origin.x, bottom - f.size.height), f.size };
+		return;
+	}
 	CGFloat y = _anchor;
 	for (NSUInteger i = 0; i < _lineViews.count; i++) {
 		RLLineView *lv = _lineViews[i];
@@ -956,11 +1272,12 @@ static RLLyricsView *gCache;
 		lv.layer.position = CGPointMake(lv.layer.position.x, y + lv.height / 2);
 		y += lv.height + _gap;
 	}
+	// credit sits right under the last line
 	if (_credit) {
 		_credit.frame = (CGRect){ CGPointMake(_credit.frame.origin.x, y), _credit.frame.size };
-		y += _credit.frame.size.height + _gap;
+		y += _credit.frame.size.height;
 	}
-	_scroll.contentSize = CGSizeMake(_builtSize.width, MAX(_builtSize.height, y + MAX(_insets.bottom + 120, _tidalPad - 40)));
+	_scroll.contentSize = CGSizeMake(_builtSize.width, MAX(_builtSize.height, y + MAX(_insets.bottom + 120, _tidalPad - 40) - (_credit ? 36 : 0)));
 }
 
 - (void)scrollToFocus:(BOOL)animated bounce:(BOOL)bounce {
@@ -985,19 +1302,24 @@ static RLLyricsView *gCache;
 	CAMediaTimingFunction *curve = [CAMediaTimingFunction functionWithControlPoints:0.41 :0 :0.12 :0.99];
 	CFTimeInterval now = CACurrentMediaTime();
 	CGFloat top = MIN(cur, y) - 60, bottom = MAX(cur, y) + h + 60;
-	for (NSInteger i = 0; i < (NSInteger)_lineViews.count; i++) {
-		RLLineView *lv = _lineViews[i];
-		if (lv.top + lv.height < top || lv.top > bottom) continue;
+	CABasicAnimation *(^wave)(NSInteger) = ^CABasicAnimation *(NSInteger i) {
 		CABasicAnimation *a = [CABasicAnimation animationWithKeyPath:@"position.y"];
 		a.additive = YES;
 		a.fromValue = @(delta);
 		a.toValue = @0;
 		a.duration = 0.4;
-		a.beginTime = now + MAX(0, i - _focus) * 0.03;
+		a.beginTime = now + MAX(0, i - self->_focus) * 0.03;
 		a.fillMode = kCAFillModeBackwards;
 		a.timingFunction = curve;
-		[lv.layer addAnimation:a forKey:key];
+		return a;
+	};
+	for (NSInteger i = 0; i < (NSInteger)_lineViews.count; i++) {
+		RLLineView *lv = _lineViews[i];
+		if (lv.top + lv.height < top || lv.top > bottom) continue;
+		[lv.layer addAnimation:wave(i) forKey:key];
 	}
+	// credit moves with the last line as one piece, not jumping or trailing on its own
+	if (_credit && CGRectGetMaxY(_credit.frame) >= top && _credit.frame.origin.y <= bottom) [_credit.layer addAnimation:wave((NSInteger)_lineViews.count - 1) forKey:key];
 }
 
 - (BOOL)followTidal {
@@ -1036,6 +1358,13 @@ static RLLyricsView *gCache;
 
 - (void)tick {
 	if (![self followTidal]) { [self detach]; return; }
+	CGFloat shown = RLStore.shared.between ? 0 : 1;
+	if (_stage) {
+		if (_stage.alpha != shown) [UIView animateWithDuration:0.25 animations:^{ self->_stage.alpha = self->_credit.alpha = shown; }];
+		[_stage tick:RLStore.shared.now playing:RLStore.shared.playing];
+		return;
+	}
+	if (_scroll.alpha != shown) [UIView animateWithDuration:0.25 animations:^{ self->_scroll.alpha = shown; }];
 	double t = _unsynced ? -1 : RLStore.shared.now, now = CACurrentMediaTime();
 
 	NSMutableIndexSet *active = [NSMutableIndexSet indexSet];
@@ -1074,6 +1403,7 @@ static RLLyricsView *gCache;
 		[lv update:t glow:glow style:style];
 	}];
 	_activeSet = active;
+	for (RLLineView *lv in _lineViews) [lv move:t on:style == 2];
 
 	static const CGFloat kBlurEm[] = { 0, 0.035, 0.05, 0.06, 0.07 };
 	BOOL blur = RLBool(@"blurInactive", YES) && !_dragging && _lastUserScroll == 0 && (last >= 0 || brk >= 0);
@@ -1123,9 +1453,11 @@ static RLLyricsView *gCache;
 
 void RLOpenSettings(UIViewController *from) {
 	while (from.presentedViewController) from = from.presentedViewController;
-	if ([from isKindOfClass:RLSettingsViewController.class]) return;
-	RLSettingsViewController *s = [RLSettingsViewController new];
-	s.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent ];
-	s.sheetPresentationController.prefersGrabberVisible = YES;
-	[from presentViewController:s animated:YES completion:nil];
+	if ([from isKindOfClass:UINavigationController.class] && [((UINavigationController *)from).viewControllers.firstObject isKindOfClass:RLSettingsViewController.class]) return;
+	UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:[RLSettingsViewController new]];
+	nav.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+	if (@available(iOS 17.0, *)) nav.sheetPresentationController.traitOverrides.userInterfaceStyle = UIUserInterfaceStyleDark;
+	nav.sheetPresentationController.detents = @[ UISheetPresentationControllerDetent.mediumDetent, UISheetPresentationControllerDetent.largeDetent ];
+	nav.sheetPresentationController.prefersGrabberVisible = YES;
+	[from presentViewController:nav animated:YES completion:nil];
 }

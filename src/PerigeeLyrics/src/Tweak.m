@@ -106,8 +106,11 @@ static void RLUntint(void);
 @property (nonatomic) UIImage *artwork;
 @end
 
+static void RLOfflineButton(NSString *title, NSString *artist, double duration);
+
 @implementation RLStore {
-	double _elapsed, _rate, _stamp, _duration, _hold;
+	double _elapsed, _rate, _stamp, _duration, _hold, _last;
+	BOOL _heard, _between;
 	NSUInteger _fetchId;
 	id _artworkObj;
 }
@@ -129,11 +132,22 @@ static void RLUntint(void);
 		double pt = CMTimeGetSeconds(p.currentTime);
 		if (p.currentItem && !p.muted && !p.currentItem.presentationSize.width && isfinite(pt) && (!isfinite(best) || fabs(pt - t) < fabs(best - t))) best = pt;
 	}
+	// a skip empties the old player at once, but nowPlayingInfo keeps the old title until the next song has loaded
+	if (!isfinite(best) && _heard) _between = YES;
+	if (_between && isfinite(best) && best >= 3) _between = NO;
+	if (_between) return _last;
+	_heard |= isfinite(best);
 	if (isfinite(best)) t = best;
-	return _duration > 0 ? MIN(t, _duration) : t;
+	return _last = _duration > 0 ? MIN(t, _duration) : t;
+}
+
+- (BOOL)between {
+	[self rawNow];
+	return _between;
 }
 
 - (double)now { return [self rawNow] + RLNum(@"offsetMs", 0) / 1000.0; }
+- (double)duration { return _duration; }
 
 - (void)nowPlayingInfo:(NSDictionary *)info stamp:(double)stamp {
 	NSNumber *el = info[MPNowPlayingInfoPropertyElapsedPlaybackTime], *rate = info[MPNowPlayingInfoPropertyPlaybackRate];
@@ -146,10 +160,14 @@ static void RLUntint(void);
 	if (title.length && artist.length && !([title isEqualToString:_title] && [artist isEqualToString:_artist])) {
 		if (!info[MPMediaItemPropertyPlaybackDuration]) _duration = 0;
 		if (!el) _elapsed = 0, _stamp = stamp;
+		_heard = _between = NO;
 		self.title = title;
 		self.artist = artist;
 		[self refetch];
 		RLCoverTrack(title, artist, info[MPMediaItemPropertyAlbumTitle], _duration);
+		RLCanvasTrack(title, artist, _duration);
+		double duration = _duration;
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ RLOfflineButton(title, artist, duration); });
 	}
 	id art = info[MPMediaItemPropertyArtwork];
 	if (art && art != _artworkObj) {
@@ -227,15 +245,29 @@ static void *RLIvar(id obj, const char *name) {
 	return iv ? (char *)(__bridge void *)obj + ivar_getOffset(iv) : NULL;
 }
 
-static BOOL RLOnScreen(UIViewController *vc) {
+// dragging the player down: TIDAL sets its view's alpha to 0 and shows a live mirror of it
+static BOOL RLOnScreen(UIViewController *vc, BOOL leaving) {
 	UIView *v = vc.viewIfLoaded;
-	if (!v.window || v.hidden || v.alpha < 0.01 || vc.isBeingDismissed) return NO;
+	if (!v.window) return NO;
+	if (vc.isBeingDismissed) return leaving;
+	if (v.hidden || v.alpha < 0.01) return NO;
 	CGRect r = [v convertRect:v.bounds toView:nil];
 	return CGRectContainsPoint(v.window.bounds, CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r)));
 }
 
 // NowPlayingHostingController.viewModel. It subclasses a Swift generic (UIHostingController<T>),
 // so its ivar list may not be exposed: then scan its fields for a NowPlayingViewModel heap pointer.
+static id RLViewModel(UIViewController *host);
+
+// TIDAL's offline mode never asks for lyrics, so its lyrics button stays hidden even when the download has them
+static void RLOfflineButton(NSString *title, NSString *artist, double duration) {
+	id vm = RLViewModel(gHost);
+	bool *offline = RLIvar(vm, "_isOfflineMode"), *has = RLIvar(vm, "_hasLyrics");
+	if (!offline || !*offline || !has || *has || RLStore.shared.status != RLStatusOK || !RLOfflineDir(title, artist, duration)) return;
+	*has = true;
+	RLLog(@"offline: lyrics button on for %@", title);
+}
+
 static id RLViewModel(UIViewController *host) {
 	void **slot = RLIvar(host, "viewModel");
 	if (slot) return (__bridge id)*slot;
@@ -273,12 +305,14 @@ static UIScrollView *RLScanScroll(UIView *v) {
 }
 
 static UIScrollView *RLTidalLyrics(void) {
-	if (RLOnScreen(gLegacy)) return RLScanScroll(gLegacy.view);
-	if (!RLOnScreen(gHost)) return nil;
+	if (RLOnScreen(gLegacy, YES)) return RLScanScroll(gLegacy.view);
+	if (!RLOnScreen(gHost, YES)) return nil;
 	bool *on = RLIvar(RLViewModel(gHost), "_isShowingLyrics");
 	if (!on || !*on) return nil;
-	UIScrollView *sv = RLBridgeScroll();
-	return sv.window ? sv : RLScanScroll(gHost.view);
+	UIScrollView *sv = RLBridgeScroll(), *found = sv.window ? sv : RLScanScroll(gHost.view);
+	static BOOL told;
+	if (!found && !told) told = YES, RLLog(@"lyrics open but no TIDAL scroll view to draw on");
+	return found;
 }
 
 static void RLSync(void) {
@@ -319,12 +353,14 @@ void RLReplay(void) {
 
 void RLSettingsChanged(NSString *key) {
 	if ([key isEqualToString:@"romanize"]) [RLStore.shared refresh];
+	else if ([key isEqualToString:@"brackets"] || [key isEqualToString:@"duetVoice"]) { RLClearCache(); [RLStore.shared refresh]; }
 	else if ([key isEqualToString:@"spicyKey"]) [RLStore.shared refetch:YES];
-	else if ([key isEqualToString:@"fontScale"]) [gLyricsView rebuild];
+	else if ([key hasPrefix:@"font"] || [key isEqualToString:@"kern"] || [key isEqualToString:@"lineGap"] || [key isEqualToString:@"rise"] || [key isEqualToString:@"style"] || [key isEqualToString:@"realStars"] || [key isEqualToString:@"trPos"]) [gLyricsView rebuild];
 	else if ([key isEqualToString:@"tr"] || [key isEqualToString:@"trLang"]) { [gLyricsView retranslate]; [RLStore.shared translate]; }
 	else if ([key isEqualToString:@"enabled"]) RLSync();
 	else if ([key isEqualToString:@"backdrop"]) RLSyncBackdrop();
 	else if ([key isEqualToString:@"animCover"]) { RLCoverSetting(); RLSyncBackdrop(); }
+	else if ([key isEqualToString:@"canvas"]) { RLCanvasSetting(); RLSyncBackdrop(); }
 	else if ([key isEqualToString:@"fadeTint"]) { RLUntint(); RLSyncBackdrop(); }
 	else if ([key isEqualToString:@"lang"]) {
 		UIButtonConfiguration *c = gSettingsButton.configuration;
@@ -489,8 +525,15 @@ static CGFloat RLHueGap(CGColorRef a, UIColor *b) {
 }
 
 static void RLTint(CAGradientLayer *g, NSArray *colors) {
-	UIColor *avg = gBackdrop.avgColor;
-	if (!avg || !colors.count || !RLBool(@"fadeTint", YES)) return;
+	BOOL canvas = RLCanvasShowing();
+	UIColor *avg = canvas ? RLCanvasTint() : gBackdrop.avgColor;
+	if (!avg || !colors.count || (!canvas && !RLBool(@"fadeTint", YES))) {
+		if (colors.count && [gTinted objectForKey:g]) {
+			[gTinted removeObjectForKey:g];
+			orig_setColors(g, @selector(setColors:), colors);
+		}
+		return;
+	}
 	if (!gTinted) gTinted = [NSMapTable weakToStrongObjectsMapTable];
 	[gTinted setObject:colors forKey:g];
 	CGColorRef tidal = NULL;
@@ -499,7 +542,7 @@ static void RLTint(CAGradientLayer *g, NSArray *colors) {
 	CGFloat gap = RLHueGap(tidal, avg);
 	NSMutableArray *out = [NSMutableArray array];
 	for (id c in colors) [out addObject:(id)[avg colorWithAlphaComponent:CGColorGetAlpha((__bridge CGColorRef)c)].CGColor];
-	NSArray *want = gap < 30 ? colors : out;
+	NSArray *want = gap < 30 && !canvas ? colors : out;
 	objc_setAssociatedObject(g, &gTinted, want, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	if ([g.colors isEqualToArray:want]) return;
 	orig_setColors(g, @selector(setColors:), want);
@@ -574,22 +617,6 @@ static void RLRestoreBackground(void) {
 	gBgColor = NULL;
 }
 
-static CGImageRef RLFindArtwork(CALayer *layer, CALayer *root, CGFloat *best) {
-	CGImageRef found = NULL;
-	for (CALayer *l in layer.sublayers) {
-		if (l.hidden) continue;
-		CGRect r = [l convertRect:l.bounds toLayer:root];
-		if (l.contents && CFGetTypeID((__bridge CFTypeRef)l.contents) == CGImageGetTypeID() && r.size.width >= 40 && r.size.width < root.bounds.size.width * 0.95 &&
-		    fabs(r.size.width - r.size.height) < 2 && r.size.width > *best) {
-			*best = r.size.width;
-			found = (__bridge CGImageRef)l.contents;
-		}
-		CGImageRef deeper = RLFindArtwork(l, root, best);
-		if (deeper) found = deeper;
-	}
-	return found;
-}
-
 static RLBackdrop *RLMakeBackdrop(void) {
 	if (!gBackdrop && RLBool(@"backdrop", YES)) {
 		RLBackdrop *b = [[RLBackdrop alloc] initWithFrame:UIScreen.mainScreen.bounds];
@@ -603,22 +630,27 @@ static RLBackdrop *RLMakeBackdrop(void) {
 
 static void RLSyncBackdrop(void) {
 	UIView *hv = gHost.viewIfLoaded;
-	RLCoverSync(hv.window ? hv : nil);
-	if (!hv.superview || !RLOnScreen(gHost) || !RLBool(@"backdrop", YES)) {
+	RLCoverSync(hv.window && !RLCanvasCovering() ? hv : nil);
+	if (!hv.superview || !RLOnScreen(gHost, NO) || !RLBool(@"backdrop", YES)) {
+		RLCanvasSync(nil, nil, NO);
 		[gBackdrop removeFromSuperview];
 		RLRestoreBackground();
 		return;
 	}
 	if (!gHiddenBg) gHiddenBg = [NSHashTable weakObjectsHashTable], gHiddenFull = [NSHashTable weakObjectsHashTable];
 	if (!RLMakeBackdrop()) return;
-	UIImage *cover = RLStore.shared.artwork;
-	if (!cover) {
-		CGFloat best = 0;
-		CGImageRef art = RLFindArtwork(hv.layer, hv.layer, &best);
+	// nowPlayingInfo's artwork only changes once the next song has loaded; TIDAL's own cover changes on the skip
+	if (!RLStore.shared.artwork || RLStore.shared.between) {
+		id contents = RLCoverLayer(hv).contents;
+		CGImageRef art = contents && CFGetTypeID((__bridge CFTypeRef)contents) == CGImageGetTypeID() ? (__bridge CGImageRef)contents : NULL;
 		static CGImageRef lastArt;
-		if (art && art != lastArt) { lastArt = art; cover = [UIImage imageWithCGImage:art]; }
+		if (art && art != lastArt) {
+			CGImageRetain(art);
+			CGImageRelease(lastArt);
+			lastArt = art;
+			[gBackdrop setCover:[UIImage imageWithCGImage:art]];
+		}
 	}
-	if (cover) [gBackdrop setCover:cover];
 	gBackdrop.follow = hv;
 	NSArray *subs = hv.superview.subviews;
 	NSUInteger i = [subs indexOfObjectIdenticalTo:hv];
@@ -642,6 +674,7 @@ static void RLSyncBackdrop(void) {
 
 	id vm = RLViewModel(gHost);
 	bool *showing = RLIvar(vm, "_isShowingLyrics"), *full = RLIvar(vm, "_isFullLyrics");
+	RLCanvasSync(gBackdrop, hv, showing && *showing);
 	BOOL fullLyrics = showing && full && *showing && *full;
 	static BOOL wasFull;
 	if (fullLyrics && !wasFull) {
@@ -761,6 +794,7 @@ static void hook_viewDidAppear(UIViewController *self, SEL _cmd, BOOL animated) 
 		gHost = self;
 		id vm = RLViewModel(self);
 		RLLog(@"player shown, viewModel %@, _isShowingLyrics %s", vm ? @"found" : @"MISSING", RLIvar(vm, "_isShowingLyrics") ? "found" : "MISSING");
+		if (RLStore.shared.title) RLOfflineButton(RLStore.shared.title, RLStore.shared.artist, RLStore.shared.duration);
 		RLPollUpdate();
 	} else if (strstr(name, "LyricsScene")) {
 		gLegacy = self;
@@ -804,6 +838,9 @@ __attribute__((constructor)) static void RLInit(void) {
 		if (![p isKindOfClass:AVPlayer.class] || [gPlayers containsObject:p]) return;
 		[gPlayers addObject:p];
 		RLLog(@"player %@ %p muted %d size %@ at %.1f", p.class, p, p.muted, NSStringFromCGSize(p.currentItem.presentationSize), CMTimeGetSeconds(p.currentTime));
+	}];
+	[NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *t) {
+		if (RLDuetTick(gPlayers.allObjects)) [gLyricsView rebuild];
 	}];
 	[NSNotificationCenter.defaultCenter addObserverForName:UIScreenCapturedDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
 		if (RLBool(@"replayOnRecord", NO) && ((UIScreen *)n.object).isCaptured) RLReplay();

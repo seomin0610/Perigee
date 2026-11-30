@@ -147,9 +147,10 @@ static NSArray<NSArray<NSString *> *> *RLNetEaseFor(NSString *title, NSString *a
 	return map;
 }
 
-static NSUInteger RLLev(NSString *a, NSString *b) {
+// inside: a may sit anywhere in b, b's extra head and tail are free
+static NSUInteger RLLev(NSString *a, NSString *b, BOOL inside) {
 	NSUInteger n = b.length, prev[n + 1], cur[n + 1];
-	for (NSUInteger j = 0; j <= n; j++) prev[j] = j;
+	for (NSUInteger j = 0; j <= n; j++) prev[j] = inside ? 0 : j;
 	for (NSUInteger i = 1; i <= a.length; i++) {
 		cur[0] = i;
 		unichar x = [a characterAtIndex:i - 1];
@@ -157,11 +158,13 @@ static NSUInteger RLLev(NSString *a, NSString *b) {
 			cur[j] = MIN(MIN(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + (x != [b characterAtIndex:j - 1]));
 		memcpy(prev, cur, sizeof(cur));
 	}
-	return prev[n];
+	NSUInteger d = prev[n];
+	for (NSUInteger j = 0; inside && j < n; j++) d = MIN(d, prev[j]);
+	return d;
 }
 
 // ponytail: O(lines x snippets x len^2), fine for a song; index by prefix if it ever shows in a profile
-static NSString *RLMatch(NSString *key, NSArray<NSArray<NSString *> *> *src) {
+static NSString *RLMatch(NSString *key, NSArray<NSArray<NSString *> *> *src, BOOL inside) {
 	double best = 0.8;
 	NSString *out;
 	for (NSUInteger i = 0; i < src.count; i++)
@@ -169,10 +172,29 @@ static NSString *RLMatch(NSString *key, NSArray<NSArray<NSString *> *> *src) {
 			// not valueForKey: on the pairs -- KVC on an NSArray maps into each pair's strings and throws
 			NSString *k = src[i][0], *text = src[i][1];
 			if (n == 2) k = [k stringByAppendingString:src[i + 1][0]], text = [NSString stringWithFormat:@"%@ %@", text, src[i + 1][1]];
-			double r = 1 - (double)RLLev(key, k) / MAX(1, MAX(key.length, k.length));
+			if (inside && (k.length < 0.6 * key.length || k.length > key.length)) continue;
+			double r = 1 - (double)(inside ? RLLev(k, key, YES) : RLLev(key, k, NO)) / MAX(1, inside ? k.length : MAX(key.length, k.length));
 			if (r > best) best = r, out = text;
 		}
 	return out;
+}
+
+// ponytail: comma nearest the halves' length ratio, else a space; word order can differ, so a space cut may land mid-phrase
+static NSArray<NSString *> *RLCut(NSString *text, double ratio) {
+	NSUInteger at = 0;
+	double gap = 2;
+	for (NSString *marks in @[ @",，、", @" " ]) {
+		for (NSUInteger i = 1; i + 1 < text.length; i++) {
+			double g = fabs((double)i / text.length - ratio);
+			if (g < gap && [marks rangeOfString:[text substringWithRange:NSMakeRange(i, 1)]].location != NSNotFound) gap = g, at = i;
+		}
+		if (at) break;
+	}
+	NSUInteger from = at;
+	if (!at) at = from = [text rangeOfComposedCharacterSequenceAtIndex:MIN(text.length - 1, MAX(1, (NSUInteger)round(text.length * ratio)))].location;
+	else if ([text characterAtIndex:at] != ' ') from++;
+	NSCharacterSet *ws = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+	return @[ [[text substringToIndex:at] stringByTrimmingCharactersInSet:ws], [[text substringFromIndex:from] stringByTrimmingCharactersInSet:ws] ];
 }
 
 void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, void (^done)(BOOL found)) {
@@ -185,8 +207,8 @@ void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NS
 	});
 	if (!lines.count || !title.length || !artist.length) { done(NO); return; }
 	dispatch_async(queue, ^{
-		// Each source fills only the lines the ones before it left empty: VIBE may join two lines Apple splits,
-		// and Musixmatch has those halves.
+		// Each source fills only the lines the ones before it left empty. A source line two lyric lines split
+		// ("I feel good" / "I feel nice") is cut in two.
 		NSMutableArray *found = [NSMutableArray array];
 		for (NSUInteger i = 0; i < lines.count; i++) [found addObject:NSNull.null];
 		BOOL any = NO;
@@ -199,7 +221,19 @@ void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NS
 			[cache setObject:map forKey:key];
 			for (NSUInteger i = 0; i < lines.count && map.count; i++) {
 				if (found[i] != NSNull.null || !lines[i].key.length) continue;
-				NSString *text = RLMatch(lines[i].key, map);
+				NSString *text = RLMatch(lines[i].key, map, NO);
+				if (text) found[i] = text, any = YES;
+			}
+			for (NSUInteger i = 0; i + 1 < lines.count && map.count; i++) {
+				if (found[i] != NSNull.null || found[i + 1] != NSNull.null || !lines[i].key.length || !lines[i + 1].key.length) continue;
+				NSString *text = RLMatch([lines[i].key stringByAppendingString:lines[i + 1].key], map, NO);
+				if (text.length < 2) continue;
+				NSArray<NSString *> *two = RLCut(text, (double)lines[i].key.length / (lines[i].key.length + lines[i + 1].key.length));
+				found[i] = two[0], found[i + 1] = two[1], any = YES;
+			}
+			for (NSUInteger i = 0; i < lines.count && map.count; i++) {
+				if (found[i] != NSNull.null || !lines[i].key.length) continue;
+				NSString *text = RLMatch(lines[i].key, map, YES);
 				if (text) found[i] = text, any = YES;
 			}
 		}

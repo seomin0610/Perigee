@@ -1,6 +1,7 @@
-// Apple Music animated covers, same lookup as radiant-lyrics-luna (ama.trainswift.net): ISRC first, then title/artist.
 #import "RL.h"
 #import <AVFoundation/AVFoundation.h>
+#import <objc/runtime.h>
+#import <unistd.h>
 
 static NSCache *gCovers;
 static NSMutableArray<NSArray *> *gISRCs;
@@ -8,14 +9,13 @@ static NSString *gTitle, *gArtist, *gAlbum, *gKey, *gURL, *gPlaying;
 static double gDuration;
 static CGFloat gPx;
 static NSUInteger gSeq;
-static BOOL gWaiting;
 static AVQueuePlayer *gPlayer;
 static AVPlayerLooper *gLooper;
 static AVPlayerLayer *gLayer;
 
 static id RLAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 
-static NSArray *RLSeen(NSString *title, double duration) {
+NSArray *RLSeen(NSString *title, double duration) {
 	NSString *want = RLLineKey(title ?: @"");
 	if (!want.length) return nil;
 	for (int loose = 0; loose < 2; loose++)
@@ -28,36 +28,26 @@ static NSArray *RLSeen(NSString *title, double duration) {
 	return nil;
 }
 
-static NSString *RLCoverISRCFor(NSString *title, double duration) { return RLSeen(title, duration)[1]; }
-
 static NSString *RLCoverLookup(NSString *query, BOOL *answered) {
 	NSData *d;
-	NSInteger st = RLGet([@"https://ama.trainswift.net/api/v1/artwork/search?" stringByAppendingString:query], nil, 10, &d);
+	NSInteger st = RLGet([@"https://perigee.waterwave.space/api/cover?" stringByAppendingString:query], nil, 10, &d);
 	*answered &= st == 200 || st == 404;
 	NSDictionary *j = st == 200 && d ? RLAs([NSJSONSerialization JSONObjectWithData:d options:0 error:nil], NSDictionary.class) : nil;
-	NSString *url = RLAs(j[@"url"], NSString.class);
+	NSString *url = RLAs(RLAs(j[@"animatedCover"], NSDictionary.class)[@"square"], NSString.class);
 	return url.length ? url : nil;
 }
 
 static void RLCoverResolve(NSUInteger seq) {
-	if (seq != gSeq || !gWaiting) return;
-	gWaiting = NO;
-	NSString *isrc = RLCoverISRCFor(gTitle, gDuration), *key = gKey, *title = gTitle;
-	NSString *q = [NSString stringWithFormat:@"title=%@&artist=%@", RLEnc(gTitle), RLEnc(gArtist)];
-	NSString *withAlbum = gAlbum.length ? [NSString stringWithFormat:@"%@&album=%@", q, RLEnc(gAlbum)] : nil;
+	NSString *key = gKey, *title = gTitle;
+	NSString *artist = [gArtist componentsSeparatedByString:@", "].firstObject ?: @"";
+	NSString *q = gAlbum.length ? [NSString stringWithFormat:@"album=%@&artist=%@", RLEnc(gAlbum), RLEnc(artist)] : [NSString stringWithFormat:@"title=%@&artist=%@", RLEnc(gTitle), RLEnc(artist)];
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
 		BOOL answered = YES;
-		NSString *url = isrc ? RLCoverLookup([@"isrc=" stringByAppendingString:RLEnc(isrc)], &answered) : nil;
-		if (!url && withAlbum) url = RLCoverLookup(withAlbum, &answered);
-		if (!url) url = RLCoverLookup(q, &answered);
-		// ama's title search has been answering 404 for everything, so a miss without the ISRC isn't kept:
-		// the ISRC arriving late (RLTrackSeen) looks again
+		NSString *url = RLCoverLookup(q, &answered);
 		dispatch_async(dispatch_get_main_queue(), ^{
-			if (answered && (url || isrc)) [gCovers setObject:url ?: NSNull.null forKey:key];
-			RLLog(@"animated cover for %@ (ISRC %@): %@", title, isrc ?: @"unknown", url ? @"found" : answered ? @"none" : @"lookup failed");
-			if (seq != gSeq) return;
-			gURL = url;
-			gWaiting = !url && !isrc;
+			if (answered) [gCovers setObject:url ?: NSNull.null forKey:key];
+			RLLog(@"animated cover for %@: %@", title, url ? @"found" : answered ? @"none" : @"lookup failed");
+			if (seq == gSeq) gURL = url;
 		});
 	});
 }
@@ -70,7 +60,6 @@ static void RLCoverStop(void) {
 	gLooper = nil;
 	gLayer = nil;
 	gPlaying = gURL = nil;
-	gWaiting = NO;
 }
 
 void RLTrackSeen(NSString *title, NSString *isrc, double duration, NSString *trackId) {
@@ -79,7 +68,6 @@ void RLTrackSeen(NSString *title, NSString *isrc, double duration, NSString *tra
 		if (!gISRCs) gISRCs = [NSMutableArray array];
 		[gISRCs addObject:@[ RLLineKey(title), isrc, @(duration), trackId ?: @"" ]];
 		if (gISRCs.count > 50) [gISRCs removeObjectAtIndex:0];
-		if (gWaiting && RLCoverISRCFor(gTitle, gDuration)) RLCoverResolve(gSeq);
 	});
 }
 
@@ -91,12 +79,70 @@ void RLCoverTrack(NSString *title, NSString *artist, NSString *album, double dur
 	RLCoverStop();
 	gKey = key;
 	NSUInteger seq = ++gSeq;
+	NSString *kept = [RLOfflineDir(title, artist, duration) stringByAppendingPathComponent:@"cover.mp4"];
+	if (kept && [NSFileManager.defaultManager fileExistsAtPath:kept]) { gURL = [NSURL fileURLWithPath:kept].absoluteString; return; }
 	if (!gCovers) gCovers = [NSCache new], gCovers.countLimit = 200;
 	id hit = [gCovers objectForKey:key];
 	if (hit) { gURL = hit == NSNull.null ? nil : hit; return; }
-	gWaiting = YES;
-	if (RLCoverISRCFor(title, duration)) RLCoverResolve(seq);
-	else dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ RLCoverResolve(seq); });
+	RLCoverResolve(seq);
+}
+
+static NSArray<NSString *> *RLLines(NSURL *u) {
+	NSData *d;
+	NSString *text = RLGet(u.absoluteString, nil, 15, &d) == 200 && d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+	return [text componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet];
+}
+
+static double RLAttr(NSString *line, NSString *name) {
+	NSRange r = [line rangeOfString:[NSString stringWithFormat:@"[:,]%@=", name] options:NSRegularExpressionSearch];
+	return r.location == NSNotFound ? 0 : [line substringFromIndex:NSMaxRange(r)].doubleValue;
+}
+
+// Apple's motion art is fMP4 HLS, mostly one file with byte ranges: init + parts of one variant play as a plain file
+static BOOL RLHLSSave(NSString *url, NSString *file) {
+	NSURL *master = [NSURL URLWithString:url], *variant;
+	double bw = 0, w = 0, bestBw = 0, bestW = 0;
+	BOOL stream = NO;
+	for (NSString *line in RLLines(master)) {
+		if ([line hasPrefix:@"#EXT-X-STREAM-INF:"]) { bw = RLAttr(line, @"BANDWIDTH"), w = RLAttr(line, @"RESOLUTION"), stream = YES; continue; }
+		if (!stream || !line.length || [line hasPrefix:@"#"]) continue;
+		stream = NO;
+		BOOL better = !variant || (w >= 960 ? bestW < 960 || bw < bestBw : bestW < 960 && w > bestW);
+		if (better) variant = [NSURL URLWithString:line relativeToURL:master], bestBw = bw, bestW = w;
+	}
+	NSMutableArray<NSURL *> *parts = [NSMutableArray array];
+	for (NSString *line in variant ? RLLines(variant) : nil) {
+		NSString *uri = line;
+		if ([line hasPrefix:@"#EXT-X-MAP:"]) {
+			NSRange r = [line rangeOfString:@"URI=\"[^\"]+" options:NSRegularExpressionSearch];
+			uri = r.location == NSNotFound ? nil : [line substringWithRange:NSMakeRange(r.location + 5, r.length - 5)];
+		} else if (!line.length || [line hasPrefix:@"#"]) continue;
+		NSURL *u = uri ? [NSURL URLWithString:uri relativeToURL:variant].absoluteURL : nil;
+		if (u && ![parts containsObject:u]) [parts addObject:u];
+	}
+	NSMutableData *all = [NSMutableData data];
+	for (NSURL *u in parts) {
+		NSData *d;
+		if (RLGet(u.absoluteString, nil, 60, &d) != 200 || !d) return NO;
+		[all appendData:d];
+	}
+	return all.length && [all writeToFile:file atomically:YES];
+}
+
+BOOL RLCoverKeep(NSString *album, NSString *artist, NSString *title, NSString *file, NSString *covers) {
+	NSFileManager *fm = NSFileManager.defaultManager;
+	if ([fm fileExistsAtPath:file]) return YES;
+	BOOL answered = YES;
+	NSString *q = album.length ? [NSString stringWithFormat:@"album=%@&artist=%@", RLEnc(album), RLEnc(artist)] : [NSString stringWithFormat:@"title=%@&artist=%@", RLEnc(title), RLEnc(artist)];
+	NSString *url = RLCoverLookup(q, &answered);
+	if (!url) {
+		RLLog(@"offline cover for %@: %@", title, answered ? @"none" : @"lookup failed");
+		return answered;
+	}
+	NSString *shared = [[covers stringByAppendingPathComponent:[NSURL URLWithString:url].lastPathComponent.stringByDeletingPathExtension] stringByAppendingPathExtension:@"mp4"];
+	BOOL ok = ([fm fileExistsAtPath:shared] || RLHLSSave(url, shared)) && (!link(shared.fileSystemRepresentation, file.fileSystemRepresentation) || [fm fileExistsAtPath:file]);
+	RLLog(@"offline cover for %@: %@", title, ok ? @"saved" : @"download failed");
+	return ok;
 }
 
 void RLCoverSetting(void) {
@@ -110,7 +156,7 @@ static void RLCoverScan(CALayer *layer, CALayer *root, CALayer **best, CGFloat *
 		if (l == gLayer || l.hidden || l.opacity < 0.01 || [l.delegate isKindOfClass:RLLyricsView.class]) continue;
 		if ([l isKindOfClass:AVPlayerLayer.class]) { *video = YES; continue; }
 		CGRect r = [l convertRect:l.bounds toLayer:root];
-		if (l.contents && CFGetTypeID((__bridge CFTypeRef)l.contents) == CGImageGetTypeID() && r.size.width >= 40 && r.size.width < root.bounds.size.width * 0.95 &&
+		if (l.contents && r.size.width >= 40 && r.size.width < root.bounds.size.width * 0.95 &&
 		    fabs(r.size.width - r.size.height) < 2 && r.size.width > *size && CGRectContainsPoint(root.bounds, CGPointMake(CGRectGetMidX(r), CGRectGetMidY(r)))) {
 			*size = r.size.width;
 			*best = l;
@@ -118,6 +164,17 @@ static void RLCoverScan(CALayer *layer, CALayer *root, CALayer **best, CGFloat *
 		RLCoverScan(l, root, best, size, video);
 	}
 }
+
+CALayer *RLCoverLayer(UIView *player) {
+	CALayer *cover = nil;
+	CGFloat size = 0;
+	BOOL video = NO;
+	if (player) RLCoverScan(player.layer, player.layer, &cover, &size, &video);
+	return cover;
+}
+
+// a playing muted AVPlayer still takes TIDAL's audio session: iOS shows TIDAL as playing and other apps get interrupted
+BOOL RLLoopMayPlay(void) { return UIApplication.sharedApplication.applicationState == UIApplicationStateActive && RLStore.shared.playing; }
 
 void RLCoverSync(UIView *player) {
 	CALayer *cover = nil;
@@ -166,5 +223,149 @@ void RLCoverSync(UIView *player) {
 		gLayer.opacity = 1;
 	}
 	[CATransaction commit];
-	if (gPlayer.rate == 0 && gPlayer.currentItem.status == AVPlayerItemStatusReadyToPlay) [gPlayer play];
+	if (!RLLoopMayPlay()) [gPlayer pause];
+	else if (gPlayer.rate == 0 && gPlayer.currentItem.status == AVPlayerItemStatusReadyToPlay) [gPlayer play];
+}
+
+#pragma mark - Album page header
+
+static NSURLRequest *gTidalReq;
+static Class gAlbumScene;
+static const void *kRLAlbumKey = &kRLAlbumKey;
+
+void RLTidalSeen(NSURLRequest *req) {
+	NSURLRequest *r = [req copy];
+	dispatch_async(dispatch_get_main_queue(), ^{ gTidalReq = r; });
+}
+
+@interface RLAlbumVideo : UIView
+@end
+@implementation RLAlbumVideo
++ (Class)layerClass { return AVPlayerLayer.class; }
+- (void)resume {
+	AVPlayer *p = ((AVPlayerLayer *)self.layer).player;
+	if (self.window) [p play];
+	else [p pause];
+}
+- (void)didMoveToWindow {
+	[super didMoveToWindow];
+	[self resume];
+}
+@end
+
+static NSString *RLAlbumInfo(NSURLRequest *tpl, NSNumber *aid, NSString **artist) {
+	NSURLComponents *c = [NSURLComponents componentsWithURL:tpl.URL resolvingAgainstBaseURL:NO];
+	NSMutableArray *q = [NSMutableArray arrayWithObject:[NSURLQueryItem queryItemWithName:@"include" value:@"artists"]];
+	for (NSURLQueryItem *i in c.queryItems)
+		if ([i.name isEqualToString:@"countryCode"]) [q addObject:i];
+	c.path = [@"/v2/albums/" stringByAppendingString:aid.stringValue];
+	c.queryItems = q;
+	NSData *d;
+	NSInteger st = RLGet(c.URL.absoluteString, tpl.allHTTPHeaderFields, 10, &d);
+	NSDictionary *json = st == 200 && d ? RLAs([NSJSONSerialization JSONObjectWithData:d options:0 error:nil], NSDictionary.class) : nil;
+	NSDictionary *album = RLAs(json[@"data"], NSDictionary.class);
+	NSArray *refs = RLAs(RLAs(RLAs(album[@"relationships"], NSDictionary.class)[@"artists"], NSDictionary.class)[@"data"], NSArray.class);
+	NSString *first = RLAs(RLAs(refs.firstObject, NSDictionary.class)[@"id"], NSString.class);
+	for (NSDictionary *inc in RLAs(json[@"included"], NSArray.class))
+		if ([RLAs(inc, NSDictionary.class)[@"type"] isEqual:@"artists"] && (!*artist || [inc[@"id"] isEqual:first]))
+			*artist = RLAs(RLAs(inc[@"attributes"], NSDictionary.class)[@"name"], NSString.class) ?: *artist;
+	if (!json) RLLog(@"album %@ info: HTTP %ld", aid, (long)st);
+	return RLAs(RLAs(album[@"attributes"], NSDictionary.class)[@"title"], NSString.class);
+}
+
+static BOOL RLHasVideo(CALayer *l) {
+	if ([l isKindOfClass:AVPlayerLayer.class] && ((AVPlayerLayer *)l).player.currentItem) return YES;
+	for (CALayer *s in l.sublayers)
+		if (RLHasVideo(s)) return YES;
+	return NO;
+}
+
+static void RLAlbumAttach(UIView *cell, NSString *key, NSString *url) {
+	UIView *own = [cell valueForKey:@"animatedCoverView"];
+	if (own && !own.hidden && RLHasVideo(own.layer)) return RLLog(@"album header: TIDAL's own video cover is playing");
+	UIImageView *cover = [cell valueForKey:@"coverImageView"], *back = [cell valueForKey:@"backgroundImageView"];
+	if (!cover) return;
+	AVQueuePlayer *player = [AVQueuePlayer new];
+	player.muted = YES;
+	player.allowsExternalPlayback = NO;
+	player.preventsDisplaySleepDuringVideoPlayback = NO;
+	player.audiovisualBackgroundPlaybackPolicy = AVPlayerAudiovisualBackgroundPlaybackPolicyPauses;
+	AVPlayerLooper *looper = [AVPlayerLooper playerLooperWithPlayer:player templateItem:[AVPlayerItem playerItemWithURL:[NSURL URLWithString:url]]];
+	CGFloat px = cover.bounds.size.width * UIScreen.mainScreen.scale;
+	for (AVPlayerItem *i in looper.loopingPlayerItems) i.preferredMaximumResolution = CGSizeMake(px, px);
+	NSMutableArray *views = [NSMutableArray array];
+	for (UIView *host in back ? @[ cover, back ] : @[ cover ]) {
+		RLAlbumVideo *v = [[RLAlbumVideo alloc] initWithFrame:host.bounds];
+		v.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+		v.userInteractionEnabled = NO;
+		v.layer.cornerRadius = host.layer.cornerRadius;
+		v.layer.cornerCurve = host.layer.cornerCurve;
+		v.layer.masksToBounds = YES;
+		((AVPlayerLayer *)v.layer).videoGravity = AVLayerVideoGravityResizeAspectFill;
+		((AVPlayerLayer *)v.layer).player = player;
+		[NSNotificationCenter.defaultCenter addObserver:v selector:@selector(resume) name:UIApplicationDidBecomeActiveNotification object:nil];
+		[host addSubview:v];
+		[views addObject:v];
+	}
+	objc_setAssociatedObject(cell, kRLAlbumKey, @[ key, looper, views ], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	RLLog(@"album header: animated cover on");
+}
+
+static void RLAlbumHeader(UIView *cell) {
+	if (!cell.window) return;
+	UIResponder *r = cell;
+	while (r && ![r isKindOfClass:gAlbumScene] && ![r respondsToSelector:@selector(albumId)]) r = r.nextResponder;
+	NSNumber *aid = r ? RLAs([r valueForKey:@"albumId"], NSNumber.class) : nil;
+	if (!aid && !objc_getAssociatedObject(cell, kRLAlbumKey)) {
+		NSMutableArray *chain = [NSMutableArray array];
+		for (UIResponder *x = cell.nextResponder; x && chain.count < 12; x = x.nextResponder) [chain addObject:NSStringFromClass(x.class)];
+		RLLog(@"album header: no album id, chain %@", [chain componentsJoinedByString:@" > "]);
+	}
+	NSString *key = aid && RLBool(@"animCover", YES) ? [@"album:" stringByAppendingString:aid.stringValue] : nil;
+	NSArray *had = objc_getAssociatedObject(cell, kRLAlbumKey);
+	if (key ? [had.firstObject isEqual:key] : !had) return;
+	if (had.count == 3)
+		for (UIView *v in had[2]) [v removeFromSuperview];
+	objc_setAssociatedObject(cell, kRLAlbumKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	if (!key) return;
+	if (!gCovers) gCovers = [NSCache new], gCovers.countLimit = 200;
+	id hit = [gCovers objectForKey:key];
+	if (hit) {
+		if (hit != NSNull.null) RLAlbumAttach(cell, key, hit);
+		return;
+	}
+	NSURLRequest *tpl = gTidalReq;
+	if (!tpl) return RLLog(@"album header: no TIDAL request seen yet");
+	objc_setAssociatedObject(cell, kRLAlbumKey, @[ key ], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	__weak UIView *weakCell = cell;
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		NSString *artist;
+		NSString *album = RLAlbumInfo(tpl, aid, &artist);
+		BOOL answered = album.length > 0;
+		NSString *url = answered ? RLCoverLookup([NSString stringWithFormat:@"album=%@&artist=%@", RLEnc(album), RLEnc(artist ?: @"")], &answered) : nil;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (answered) [gCovers setObject:url ?: NSNull.null forKey:key];
+			RLLog(@"album header cover for %@: %@", album ?: aid, url ? @"found" : answered ? @"none" : @"lookup failed");
+			UIView *c = weakCell;
+			NSArray *now = c ? objc_getAssociatedObject(c, kRLAlbumKey) : nil;
+			if (url && now.count == 1 && [now[0] isEqual:key]) RLAlbumAttach(c, key, url);
+		});
+	});
+}
+
+static void (*orig_headerWindow)(UIView *, SEL);
+static void hook_headerWindow(UIView *self, SEL _cmd) {
+	orig_headerWindow(self, _cmd);
+	RLAlbumHeader(self);
+}
+
+__attribute__((constructor)) static void RLAlbumInit(void) {
+	if (RLCoreOff()) return;
+	Class cell = objc_getClass("_TtC4WiMP29AlbumHeaderCollectionViewCell");
+	gAlbumScene = objc_getClass("_TtC4WiMP10AlbumScene");
+	SEL sel = @selector(didMoveToWindow);
+	Method m = cell ? class_getInstanceMethod(cell, sel) : NULL;
+	if (!m || !gAlbumScene) return RLLog(@"album header classes missing");
+	if (class_addMethod(cell, sel, (IMP)hook_headerWindow, method_getTypeEncoding(m))) orig_headerWindow = (void *)method_getImplementation(m);
+	else orig_headerWindow = (void *)method_setImplementation(m, (IMP)hook_headerWindow);
 }

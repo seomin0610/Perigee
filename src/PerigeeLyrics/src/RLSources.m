@@ -1,4 +1,7 @@
 #import "RL.h"
+#if __has_include("SpicyKey.h")
+#import "SpicyKey.h"
+#endif
 
 static id RLAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 static double RLNumOf(id v) { return [RLAs(v, NSNumber.class) doubleValue]; }
@@ -152,23 +155,41 @@ NSData *RLUnisonGet(NSString *title, NSString *artist, double duration) {
 	return [ttml dataUsingEncoding:NSUTF8StringEncoding];
 }
 
-NSData *RLBiniGet(NSString *title, NSString *artist, NSString *isrc, double duration) {
-	if (duration <= 0 && !isrc.length) return nil;
-	NSMutableDictionary *q = [@{ @"track": title, @"artist": artist } mutableCopy];
-	if (duration > 0) q[@"duration"] = @(llround(duration)).stringValue;
+static NSDictionary *RLBiniFind(NSDictionary *q, NSString *isrc, double duration, NSString *lead, NSInteger *st) {
 	NSData *d;
-	NSInteger st = RLGet([@"https://lyrics-api.binimum.org/?" stringByAppendingString:RLQuery(q)], nil, 8, &d);
+	*st = RLGet([@"https://lrc.red/api/v1?" stringByAppendingString:RLQuery(q)], nil, 8, &d);
 	NSDictionary *best;
 	NSInteger bestScore = -1;
 	for (NSDictionary *r in RLAs(RLDig(RLJSON(d), @[ @"results" ]), NSArray.class)) {
 		if (![RLAs(RLAs(r, NSDictionary.class)[@"lyricsUrl"], NSString.class) hasPrefix:@"https://"]) continue;
 		BOOL sameIsrc = isrc.length && [RLAs(r[@"isrc"], NSString.class) isEqualToString:isrc];
 		if (!sameIsrc && !RLSameLength(RLNumOf(r[@"duration"]), duration)) continue;
+		NSString *got = RLLineKey(RLAs(r[@"artist_name"], NSString.class) ?: @"");
+		if (!sameIsrc && lead && !(got.length && ([got containsString:lead] || [lead containsString:got]))) continue;
 		NSInteger score = sameIsrc * 2 + [r[@"timing_type"] isEqual:@"word"];
 		if (score > bestScore) bestScore = score, best = r;
 	}
-	if (!best) { RLLog(@"binilyrics: %ld, no match", (long)st); return nil; }
+	return best;
+}
+
+NSData *RLBiniGet(NSString *title, NSString *artist, NSString *isrc, double duration) {
 	NSData *ttml;
+	NSInteger st;
+	if (isrc.length && (st = RLGet([NSString stringWithFormat:@"https://lrc.red/s/%@.ttml", RLEnc(isrc)], nil, 8, &ttml)) == 200) {
+		RLLog(@"binilyrics: isrc %@", isrc);
+		return ttml;
+	}
+	if (duration <= 0 && !isrc.length) return nil;
+	NSMutableDictionary *q = [@{ @"track": title, @"artist": artist } mutableCopy];
+	if (duration > 0) q[@"duration"] = @(llround(duration)).stringValue;
+	NSDictionary *best = RLBiniFind(q, isrc, duration, nil, &st);
+	// a long joined artist list finds nothing, so the title goes alone with the lead artist checked here
+	NSString *lead = RLLineKey([artist componentsSeparatedByCharactersInSet:[NSCharacterSet characterSetWithCharactersInString:@",&"]].firstObject ?: @"");
+	if (!best && lead.length) {
+		[q removeObjectForKey:@"artist"];
+		best = RLBiniFind(q, isrc, duration, lead, &st);
+	}
+	if (!best) { RLLog(@"binilyrics: %ld, no match", (long)st); return nil; }
 	st = RLGet(best[@"lyricsUrl"], nil, 8, &ttml);
 	RLLog(@"binilyrics: %ld %@", (long)st, best[@"timing_type"]);
 	return st == 200 ? ttml : nil;
@@ -217,6 +238,72 @@ NSData *RLLrclibGet(NSString *title, NSString *artist, double duration) {
 	}
 	RLLog(@"lrclib: %ld %@", (long)st, best ? (bestWords ? @"word-synced" : @"line-synced") : @"none");
 	return [best dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+#pragma mark - KuGou
+
+static NSString *RLUnbracket(NSString *s) {
+	NSString *out = RLTrim([s stringByReplacingOccurrencesOfString:@"[(（].*?[)）]" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)]);
+	return out.length ? out : s;
+}
+
+static BOOL RLMatches(NSString *s, NSString *pattern) { return [s rangeOfString:pattern options:NSRegularExpressionSearch].location != NSNotFound; }
+
+static NSArray *RLKugouCandidates(NSString *query) {
+	NSData *d;
+	RLGet([@"https://lyrics.kugou.com/search?ver=1&man=yes&client=pc&" stringByAppendingString:query], nil, 8, &d);
+	return RLAs(RLDig(RLJSON(d), @[ @"candidates" ]), NSArray.class);
+}
+
+NSData *RLKugouGet(NSString *title, NSString *artist, double duration) {
+	if (duration <= 0) return nil;
+	NSString *keyword = RLEnc([NSString stringWithFormat:@"%@ - %@", RLUnbracket(title), RLUnbracket([artist componentsSeparatedByString:@", "].firstObject)]);
+	NSString *want = RLLineKey(title), *bare = RLLineKey(RLUnbracket(title));
+	BOOL (^fits)(NSString *, double) = ^BOOL(NSString *name, double seconds) { return fabs(seconds - duration) <= kRLSlack && [RLLineKey(RLUnbracket(name ?: @"")) isEqualToString:bare]; };
+	NSData *d;
+	NSInteger st = RLGet([@"https://mobileservice.kugou.com/api/v3/search/song?version=9108&plat=0&pagesize=8&showtype=0&keyword=" stringByAppendingString:keyword], nil, 8, &d);
+	NSMutableArray<NSArray *> *hits = [NSMutableArray array];
+	for (NSDictionary *i in RLAs(RLDig(RLJSON(d), @[ @"data", @"info" ]), NSArray.class)) {
+		NSString *hash = RLAs(RLAs(i, NSDictionary.class)[@"hash"], NSString.class), *name = RLAs(i[@"songname"], NSString.class);
+		double seconds = RLNumOf(i[@"duration"]);
+		if (hash.length && fits(name, seconds)) [hits addObject:@[ @(fabs(seconds - duration) + ([RLLineKey(name) isEqualToString:want] ? 0 : 100)), hash ]];
+	}
+	[hits sortUsingComparator:^NSComparisonResult(NSArray *a, NSArray *b) { return [a[0] compare:b[0]]; }];
+	NSDictionary *cand;
+	for (NSArray *h in [hits subarrayWithRange:NSMakeRange(0, MIN(hits.count, 3))])
+		if ((cand = RLAs([RLKugouCandidates([@"hash=" stringByAppendingString:RLEnc(h[1])]) firstObject], NSDictionary.class))) break;
+	if (!cand) {
+		cand = RLAs([RLKugouCandidates([NSString stringWithFormat:@"keyword=%@&duration=%lld", keyword, llround(duration * 1000)]) firstObject], NSDictionary.class);
+		if (cand && !fits(RLAs(cand[@"song"], NSString.class), RLNumOf(cand[@"duration"]) / 1000)) cand = nil;
+	}
+	NSString *cid = [cand[@"id"] description], *key = RLAs(cand[@"accesskey"], NSString.class);
+	if (!cid.length || !key.length) {
+		RLLog(@"kugou: %ld, no match", (long)st);
+		return nil;
+	}
+	st = RLGet([NSString stringWithFormat:@"https://lyrics.kugou.com/download?fmt=lrc&charset=utf8&client=pc&ver=1&id=%@&accesskey=%@", RLEnc(cid), RLEnc(key)], nil, 8, &d);
+	NSData *raw = [[NSData alloc] initWithBase64EncodedString:RLAs(RLDig(RLJSON(d), @[ @"content" ]), NSString.class) ?: @"" options:NSDataBase64DecodingIgnoreUnknownCharacters];
+	NSString *lrc = raw.length ? [[NSString alloc] initWithData:raw encoding:NSUTF8StringEncoding] : nil;
+	NSMutableArray<NSString *> *rows = [NSMutableArray array];
+	for (NSString *l in [lrc componentsSeparatedByCharactersInSet:NSCharacterSet.newlineCharacterSet])
+		if (RLMatches(l, @"^\\[\\d{2}:\\d{2}\\.\\d{2,3}\\]")) [rows addObject:l];
+	// KuGou opens with "title - artist" and lyricist/composer lines on real stamps, and may close with more credits
+	NSString *credit = @"^.+\\][^\\[]+[:：].+";
+	NSUInteger head = 0, tail = 0;
+	for (NSInteger i = MIN(30, (NSInteger)rows.count - 1); i >= 0; i--)
+		if (RLMatches(rows[i], credit)) { head = i + 1; break; }
+	while (head + tail < rows.count && RLMatches(rows[rows.count - 1 - tail], credit)) tail++;
+	NSArray *body = [rows subarrayWithRange:NSMakeRange(head, rows.count - head - tail)];
+	BOOL words = NO, instrumental = YES;
+	for (NSString *l in body) {
+		NSString *text = RLTrim([l stringByReplacingOccurrencesOfString:@"\\[\\d{2}:\\d{2}\\.\\d{2,3}\\]" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, l.length)]);
+		if (!text.length) continue;
+		words = YES;
+		if (!RLMatches(text, @"纯音乐.*欣赏")) instrumental = NO;
+	}
+	BOOL ok = words && !instrumental;
+	RLLog(@"kugou: %ld %@ (%lu lines)", (long)st, ok ? cid : @"none", (unsigned long)body.count);
+	return ok ? [[body componentsJoinedByString:@"\n"] dataUsingEncoding:NSUTF8StringEncoding] : nil;
 }
 
 static NSString *RLYamlValue(NSString *v) {
@@ -314,6 +401,28 @@ NSArray<RLLine *> *RLParseMxm(NSData *d) {
 
 #pragma mark - Spicy Lyrics (user's own key, Spotify track id from Musixmatch)
 
+BOOL RLHasDefaultSpicyKey(void) {
+#ifdef RL_SPICY_BLOB
+	return YES;
+#else
+	return NO;
+#endif
+}
+
+NSString *RLSpicyKey(void) {
+	NSString *own = RLTrim([RLDefaults stringForKey:@"rl.spicyKey"]);
+	if (own.length) return own;
+#ifdef RL_SPICY_BLOB
+	static const unsigned char blob[] = RL_SPICY_BLOB;
+	char out[sizeof blob + 1];
+	for (size_t i = 0; i < sizeof blob; i++) out[i] = (char)(blob[i] ^ ((0xA7 + i) & 0xFF));
+	out[sizeof blob] = 0;
+	return @(out);
+#else
+	return @"";
+#endif
+}
+
 static NSInteger RLSpicyLyrics(NSString *ident, NSString *key, NSData **out) {
 	NSData *d;
 	NSInteger st = RLGet([@"https://api.spicylyrics.org/v1/lyrics/" stringByAppendingString:RLEnc(ident)], @{ @"Authorization": [@"Bearer " stringByAppendingString:key] }, 8, &d);
@@ -326,7 +435,7 @@ static NSInteger RLSpicyLyrics(NSString *ident, NSString *key, NSData **out) {
 }
 
 NSData *RLSpicyGet(NSString *title, NSString *artist, NSString *isrc, double duration) {
-	NSString *key = RLTrim([RLDefaults stringForKey:@"rl.spicyKey"]);
+	NSString *key = RLSpicyKey();
 	if (![key hasPrefix:@"sl_pk_"]) return nil;
 	NSData *out;
 	if (isrc.length == 12 && RLSpicyLyrics(isrc, key, &out) == 200) return out;
@@ -360,9 +469,14 @@ static NSMutableArray<RLSyl *> *RLSpicySyls(NSArray *syls, BOOL romanize) {
 }
 
 static NSAttributedString *RLSpicyCredit(NSDictionary *body) {
-	NSMutableAttributedString *out = [[NSMutableAttributedString alloc] initWithString:RLL(@"Lyrics from Spicy Lyrics", @"가사 제공: Spicy Lyrics")];
-	if (![body[@"source"] isEqual:@"spicy_lyrics"]) return out;
-	NSArray *who = @[ @[ @"Uploader", RLL(@" · uploaded by ", @" · 업로드 ") ], @[ @"Maker", RLL(@", made by ", @", 제작 ") ] ];
+	NSString *source = RLAs(body[@"source"], NSString.class);
+	NSString *provider = @{ @"spicy_lyrics": @"Spicy Lyrics", @"apple_music": @"Apple Music", @"spotify": @"Spotify" }[source ?: @""] ?: source;
+	NSString *head = [source isEqualToString:@"spicy_lyrics"] ? RLL(@"Lyrics provided by Spicy Lyrics", @"가사 제공: Spicy Lyrics")
+		: provider.length ? [NSString stringWithFormat:RLL(@"Lyrics provided by %@ via Spicy Lyrics", @"가사 제공: %@ (Spicy Lyrics 경유)"), provider]
+		: RLL(@"Lyrics via Spicy Lyrics, source unknown", @"가사 출처 알 수 없음 (Spicy Lyrics 경유)");
+	NSMutableAttributedString *out = [[NSMutableAttributedString alloc] initWithString:head];
+	if (![source isEqualToString:@"spicy_lyrics"]) return out;
+	NSArray *who = @[ @[ @"Uploader", RLL(@", uploaded by ", @", 업로드 ") ], @[ @"Maker", RLL(@", made by ", @", 제작 ") ] ];
 	for (NSArray *w in who) {
 		NSDictionary *c = RLAs(RLDig(body, @[ @"UploadAttribution", w[0] ]), NSDictionary.class);
 		NSString *name = RLAs(c[@"username"], NSString.class);
@@ -399,5 +513,117 @@ NSArray<RLLine *> *RLParseSpicy(NSData *d, BOOL romanize, NSAttributedString **c
 	}
 	RLLog(@"spicy parse: type %@, %lu content, %lu lines", type ?: @"?", (unsigned long)[RLAs(body[@"Content"], NSArray.class) count], (unsigned long)lines.count);
 	if (lines.count) *credit = RLSpicyCredit(body);
+	return lines;
+}
+
+#pragma mark - BetterLyrics, YouLyPlus, Paxsenix (the sources Mochy Music uses)
+
+static NSDictionary *RLAgent(void) { return @{ @"User-Agent": @"PerigeeLyrics (+https://github.com/seomin0610/Perigee)" }; }
+
+NSData *RLBetterGet(NSString *title, NSString *artist, double duration) {
+	NSMutableDictionary *q = [@{ @"s": title, @"a": artist } mutableCopy];
+	if (duration > 0) q[@"d"] = @(llround(duration)).stringValue;
+	NSData *d;
+	NSInteger st = RLGet([@"https://lyrics-api.boidu.dev/getLyrics?" stringByAppendingString:RLQuery(q)], RLAgent(), 8, &d);
+	NSString *ttml = st == 200 ? RLAs(RLDig(RLJSON(d), @[ @"ttml" ]), NSString.class) : nil;
+	NSRange dur = [ttml rangeOfString:@"<body dur=\""];
+	if (dur.location != NSNotFound && !RLSameLength(RLClock([[ttml substringFromIndex:NSMaxRange(dur)] componentsSeparatedByString:@"\""].firstObject), duration)) ttml = nil;
+	RLLog(@"betterlyrics: %ld %@", (long)st, ttml ? @"ttml" : @"none");
+	return [ttml dataUsingEncoding:NSUTF8StringEncoding];
+}
+
+static NSString *const kRLYoulyMirrors[] = { @"https://lyricsplus.prjktla.my.id", @"https://lyricsplus.binimum.org", @"https://lyricsplus.prjktla.workers.dev" };
+static NSInteger gYoulyGood;
+
+NSData *RLYoulyGet(NSString *title, NSString *artist, NSString *isrc, double duration) {
+	NSMutableDictionary *q = [@{ @"title": title, @"artist": artist } mutableCopy];
+	if (duration > 0) q[@"duration"] = @(llround(duration)).stringValue;
+	if (isrc.length) q[@"isrc"] = isrc;
+	NSString *query = [@"/v2/lyrics/get?" stringByAppendingString:RLQuery(q)];
+	NSInteger n = sizeof(kRLYoulyMirrors) / sizeof(*kRLYoulyMirrors), good = gYoulyGood;
+	for (NSInteger i = 0; i < 3; i++) {
+		NSInteger m = (good + i) % n;
+		NSData *d;
+		NSInteger st = RLGet([kRLYoulyMirrors[m] stringByAppendingString:query], RLAgent(), 8, &d);
+		id json = RLJSON(d);
+		NSDictionary *meta = RLAs(RLDig(json, @[ @"metadata" ]), NSDictionary.class);
+		BOOL sameIsrc = isrc.length && [RLAs(meta[@"isrc"], NSString.class) isEqualToString:isrc];
+		BOOL ok = st == 200 && [RLAs(RLDig(json, @[ @"lyrics" ]), NSArray.class) count] && (sameIsrc || RLSameLength(RLClock(RLAs(meta[@"totalDuration"], NSString.class)), duration));
+		RLLog(@"youlyplus %@: %ld %@", [kRLYoulyMirrors[m] substringFromIndex:8], (long)st, ok ? meta[@"source"] : @"none");
+		if (ok) {
+			gYoulyGood = m;
+			return d;
+		}
+	}
+	return nil;
+}
+
+NSArray<RLLine *> *RLParseYouly(NSData *d) {
+	id json = RLJSON(d);
+	NSArray *items = RLAs(RLDig(json, @[ @"lyrics" ]), NSArray.class);
+	NSMutableDictionary *types = [NSMutableDictionary dictionary];
+	[RLAs(RLDig(json, @[ @"metadata", @"agents" ]), NSDictionary.class) enumerateKeysAndObjectsUsingBlock:^(NSString *k, id a, BOOL *stop) { types[k] = RLAs(RLDig(a, @[ @"type" ]), NSString.class) ?: @"person"; }];
+	NSMutableArray *singers = [NSMutableArray array];
+	for (id it in items) [singers addObject:RLAs(RLDig(it, @[ @"element", @"singer" ]), NSString.class) ?: NSNull.null];
+	NSArray *sides = RLSides(singers, types);
+	NSMutableArray *lines = [NSMutableArray array];
+	[items enumerateObjectsUsingBlock:^(NSDictionary *it, NSUInteger i, BOOL *stop) {
+		if (!RLAs(it, NSDictionary.class)) return;
+		double start = RLNumOf(it[@"time"]) / 1000;
+		NSMutableArray *main = [NSMutableArray array], *bg = [NSMutableArray array];
+		for (NSDictionary *s in RLAs(it[@"syllabus"], NSArray.class)) {
+			NSString *text = RLAs(RLAs(s, NSDictionary.class)[@"text"], NSString.class);
+			if (!RLTrim(text).length) continue;
+			double t = RLNumOf(s[@"time"]) / 1000;
+			[[RLAs(s[@"isBackground"], NSNumber.class) boolValue] ? bg : main addObject:RLMakeSyl(text, t, t + RLNumOf(s[@"duration"]) / 1000)];
+		}
+		if (!main.count && !bg.count) [main addObjectsFromArray:RLWords(RLAs(it[@"text"], NSString.class) ?: @"", start)];
+		RLLine *line = RLMakeLine(start, start + RLNumOf(it[@"duration"]) / 1000, main, bg, nil, [sides[i] boolValue]);
+		if (line) [lines addObject:line];
+	}];
+	return lines;
+}
+
+NSData *RLPaxGet(NSString *title, NSString *artist, double duration) {
+	NSString *api = @"https://lyrics.paxsenix.org/apple-music/", *first = [artist componentsSeparatedByString:@", "].firstObject;
+	NSData *d;
+	NSInteger st = RLGet([api stringByAppendingFormat:@"search?%@", RLQuery(@{ @"q": [NSString stringWithFormat:@"%@ %@", title, first] })], RLAgent(), 8, &d);
+	NSString *wanted = RLLineKey(title);
+	for (NSDictionary *r in RLAs(RLJSON(d), NSArray.class)) {
+		if (!RLAs(r, NSDictionary.class)) continue;
+		NSString *name = RLAs(r[@"trackName"], NSString.class) ?: RLAs(r[@"songName"], NSString.class), *rid = [r[@"id"] description];
+		if (!rid.length || ![RLLineKey(name ?: @"") isEqualToString:wanted] || !RLSameLength(RLNumOf(r[@"duration"]) / 1000, duration)) continue;
+		NSData *lyrics;
+		st = RLGet([api stringByAppendingFormat:@"lyrics?id=%@", RLEnc(rid)], RLAgent(), 8, &lyrics);
+		RLLog(@"paxsenix: %ld %@", (long)st, rid);
+		return st == 200 ? lyrics : nil;
+	}
+	RLLog(@"paxsenix: %ld, no match", (long)st);
+	return nil;
+}
+
+static NSMutableArray<RLSyl *> *RLPaxSyls(id parts, BOOL words) {
+	NSMutableArray *out = [NSMutableArray array];
+	for (NSDictionary *p in RLAs(parts, NSArray.class)) {
+		NSString *text = RLAs(RLAs(p, NSDictionary.class)[@"text"], NSString.class);
+		if (!RLTrim(text).length) continue;
+		if (![RLAs(p[@"part"], NSNumber.class) boolValue] && ![text hasSuffix:@" "]) text = [text stringByAppendingString:@" "];
+		double t = RLNumOf(p[@"timestamp"]) / 1000;
+		[out addObject:RLMakeSyl(text, t, words ? RLNumOf(p[@"endtime"]) / 1000 : t)];
+	}
+	return out;
+}
+
+NSArray<RLLine *> *RLParsePax(NSData *d, BOOL romanize) {
+	NSDictionary *json = RLAs(RLJSON(d), NSDictionary.class);
+	NSString *ttml = RLAs(json[@"ttmlContent"], NSString.class);
+	if (ttml.length) return RLParseTTML([ttml dataUsingEncoding:NSUTF8StringEncoding], romanize);
+	BOOL words = [json[@"type"] isEqual:@"Syllable"];
+	NSMutableArray *lines = [NSMutableArray array];
+	for (NSDictionary *c in RLAs(json[@"content"], NSArray.class)) {
+		if (!RLAs(c, NSDictionary.class)) continue;
+		RLLine *line = RLMakeLine(RLNumOf(c[@"timestamp"]) / 1000, RLNumOf(c[@"endtime"]) / 1000, RLPaxSyls(c[@"text"], words), RLPaxSyls(c[@"backgroundText"], words), nil, [RLAs(c[@"oppositeTurn"], NSNumber.class) boolValue]);
+		if (line) [lines addObject:line];
+	}
 	return lines;
 }

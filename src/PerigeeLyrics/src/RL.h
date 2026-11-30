@@ -27,6 +27,7 @@ typedef NS_ENUM(NSInteger, RLStatus) { RLStatusIdle, RLStatusLoading, RLStatusOK
 
 NSInteger RLGet(NSString *url, NSDictionary *headers, NSTimeInterval timeout, NSData **out);
 NSString *RLEnc(NSString *s);
+void RLPruneDisk(NSString *dir, NSUInteger max);
 NSString *RLLineKey(NSString *s);
 NSArray<RLSyl *> *RLWords(NSString *text, double t);
 void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, void (^done)(BOOL found));
@@ -47,7 +48,18 @@ static inline NSArray<RLSyl *> *RLTrFor(RLLine *l) {
 	return own.count && !api.count ? own : api;
 }
 void RLFetch(NSString *title, NSString *artist, NSString *isrc, double duration, BOOL flush, void (^done)(NSArray<RLLine *> *lines));
+void RLFetchKeep(NSString *title, NSString *artist, NSString *isrc, double duration, NSString *keep, dispatch_block_t settled);
+double RLISODuration(NSString *s);
+NSString *RLOfflineDir(NSString *title, NSString *artist, double duration);
+NSDictionary *RLOfflineTrack(NSString *trackId);
+void RLOfflineTasks(NSData *data);
+BOOL RLCanvasKeep(NSString *title, NSString *artist, double duration, NSArray *seen, NSString *file);
+BOOL RLCoverKeep(NSString *album, NSString *artist, NSString *title, NSString *file, NSString *covers);
 NSString *RLSourceName(NSArray<RLLine *> *lines);
+NSString *RLSourceLabel(NSString *source);
+NSString *RLPicked(NSString *title, NSString *artist);
+void RLPick(NSString *title, NSString *artist, NSString *source);
+void RLProviders(NSString *title, NSString *artist, void (^done)(NSArray<NSString *> *sources, NSString *autoSource));
 NSAttributedString *RLCredit(NSArray<RLLine *> *lines);
 NSArray<NSNumber *> *RLSides(NSArray *singers, NSDictionary<NSString *, NSString *> *types);
 RLSyl *RLMakeSyl(NSString *text, double start, double end);
@@ -60,23 +72,56 @@ NSData *RLUnisonGet(NSString *title, NSString *artist, double duration);
 NSData *RLBiniGet(NSString *title, NSString *artist, NSString *isrc, double duration);
 NSData *RLMxmGet(NSString *title, NSString *artist, NSString *isrc, double duration);
 NSData *RLSpicyGet(NSString *title, NSString *artist, NSString *isrc, double duration);
+BOOL RLHasDefaultSpicyKey(void);
 NSData *RLLrclibGet(NSString *title, NSString *artist, double duration);
+NSData *RLBetterGet(NSString *title, NSString *artist, double duration);
+NSData *RLYoulyGet(NSString *title, NSString *artist, NSString *isrc, double duration);
+NSData *RLPaxGet(NSString *title, NSString *artist, double duration);
+NSData *RLKugouGet(NSString *title, NSString *artist, double duration);
+NSArray<RLLine *> *RLParseYouly(NSData *d);
+NSArray<RLLine *> *RLParsePax(NSData *d, BOOL romanize);
 NSArray<RLLine *> *RLParseLrclib(NSData *d);
 NSArray<RLLine *> *RLParseTTML(NSData *d, BOOL romanize);
 NSArray<RLLine *> *RLParseMxm(NSData *d);
 NSArray<RLLine *> *RLParseSpicy(NSData *d, BOOL romanize, NSAttributedString **credit);
+void RLRomanize(NSArray<RLLine *> *lines);
+NSArray<RLSyl *> *RLUnits(RLLine *l, double next, BOOL split, double *end);
+
+@protocol RLStage <NSObject>
+- (void)tick:(double)t playing:(BOOL)playing;
+@end
+UIView<RLStage> *RLStarsMake(NSArray<RLLine *> *lines, CGRect frame);
+UIView<RLStage> *RLInkMake(NSArray<RLLine *> *lines, CGRect frame, double duration, NSString *key);
 void RLCoverTrack(NSString *title, NSString *artist, NSString *album, double duration);
 void RLTrackSeen(NSString *title, NSString *isrc, double duration, NSString *trackId);
 void RLCoverSync(UIView *player);
+CALayer *RLCoverLayer(UIView *player);
 void RLCoverSetting(void);
+NSArray *RLSeen(NSString *title, double duration);
+void RLTidalSeen(NSURLRequest *req);
+BOOL RLArtistURL(NSURL *url);
+void RLArtistPatch(NSURL *url, NSData *data, void (^done)(NSData *patched));
+Class RLArtProtocolClass(void);
+NSString *RLSpicyKey(void);
+void RLCanvasTrack(NSString *title, NSString *artist, double duration);
+void RLCanvasSetting(void);
+void RLCanvasReload(void);
+BOOL RLCanvasCovering(void);
+BOOL RLCanvasShowing(void);
+UIColor *RLCanvasTint(void);
+@class AVPlayer;
+BOOL RLDuetTick(NSArray<AVPlayer *> *players);
 
 @interface RLStore : NSObject
 + (instancetype)shared;
+@property (nonatomic, readonly, copy) NSString *title, *artist;
 @property (nonatomic, readonly) NSArray<RLLine *> *lines;
 @property (nonatomic, readonly) RLStatus status;
 @property (nonatomic, readonly) UIImage *artwork;
 @property (nonatomic, readonly) BOOL playing;
+@property (nonatomic, readonly) BOOL between;
 - (double)now;
+- (double)duration;
 - (void)refetch;
 - (void)refetch:(BOOL)flush;
 - (void)refresh;
@@ -104,10 +149,18 @@ void RLCoverSetting(void);
 - (void)restart;
 @end
 
+void RLCanvasSync(RLBackdrop *backdrop, UIView *player, BOOL lyrics);
+
 void RLOpenSettings(UIViewController *from);
 void RLSettingsChanged(NSString *key);
+@class UIFont;
+typedef NS_ENUM(NSInteger, RLFontRole) { RLFontMain, RLFontBg, RLFontTr, RLFontCredit };
+UIFont *RLLyricFont(RLFontRole role, CGFloat size);
+NSString *RLFontName(RLFontRole role);
+UIViewController *RLFontPage(void);
 void RLResetSettings(void);
 static inline BOOL RLCoreOff(void) { id v = [RLDefaults objectForKey:@"tt.PerigeeLyrics.enabled"]; return v && ![v boolValue] && NSClassFromString(@"TTCore"); }
+BOOL RLLoopMayPlay(void);
 void RLClearCache(void);
 void RLReplay(void);
 

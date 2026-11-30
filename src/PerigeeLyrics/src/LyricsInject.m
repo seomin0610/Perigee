@@ -34,6 +34,25 @@ static void RLNoteLyricsURL(NSURL *url, NSString *via) {
 	RLLog(@"lyrics req (%@): %@?%@", via, url.path, url.query ?: @"");
 }
 
+static void RLNoteTidalURL(NSURL *url) {
+	NSString *host = url.host;
+	if (![host hasSuffix:@"tidal.com"] || [host hasPrefix:@"resources."] || [host hasPrefix:@"images."] || [host hasPrefix:@"et."] || [host hasPrefix:@"fp."]) return;
+	static NSMutableSet *seen;
+	static NSRegularExpression *ids;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		seen = [NSMutableSet set];
+		ids = [NSRegularExpression regularExpressionWithPattern:@"[0-9a-fA-F]{8}-[0-9a-fA-F-]{27}|\\d+" options:0 error:nil];
+	});
+	NSString *path = url.path ?: @"";
+	NSString *key = [host stringByAppendingString:[ids stringByReplacingMatchesInString:path options:0 range:NSMakeRange(0, path.length) withTemplate:@"#"]];
+	@synchronized(seen) {
+		if ([seen containsObject:key] || seen.count > 300) return;
+		[seen addObject:key];
+	}
+	RLLog(@"net %@%@?%@", host, path, url.query ?: @"");
+}
+
 static BOOL RLTidalHasLyrics(NSData *data, NSURLResponse *resp) {
 	NSInteger status = [resp isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)resp).statusCode : 0;
 	if (status == 404) return NO;
@@ -46,7 +65,7 @@ static BOOL RLTidalHasLyrics(NSData *data, NSURLResponse *resp) {
 	return NO;
 }
 
-static double RLISODuration(NSString *s) {
+double RLISODuration(NSString *s) {
 	if (![s hasPrefix:@"PT"]) return 0;
 	double total = 0, n = 0;
 	NSString *unit;
@@ -115,13 +134,44 @@ static NSData *RLTrackDocument(NSData *original, NSDictionary *lyrics, NSString 
 	return [NSJSONSerialization dataWithJSONObject:doc options:0 error:nil];
 }
 
+static void RLServe(NSURLRequest *req, BOOL rel, NSString *trackId, NSData *doc, NSString *title, NSString *artist, NSString *isrc, double duration, NSData *data,
+                    NSURLResponse *resp, NSError *err, void (^done)(NSData *, NSURLResponse *, NSError *)) {
+	__block BOOL sent = NO;
+	RLFetch(title, artist, isrc, duration, NO, ^(NSArray<RLLine *> *lines) {
+		if (sent) return;
+		sent = YES;
+		NSData *fake = lines.count ? (rel ? RLRelationshipDocument(RLLyricsObject(lines, trackId), req.URL.path) : RLTrackDocument(doc, RLLyricsObject(lines, trackId), trackId)) : nil;
+		RLLog(@"no TIDAL lyrics for %@ (%@ — %@): %@", trackId, title, artist, fake ? [@"serving " stringByAppendingString:RLSourceName(lines) ?: @"?"] : @"no source has any either");
+		if (!fake) { done(data, resp, err); return; }
+		done(fake, [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{ @"Content-Type": @"application/vnd.api+json" }], nil);
+	});
+}
+
 static NSURLSessionDataTask *hook_dataTask(NSURLSession *self, SEL _cmd, NSURLRequest *req, void (^done)(NSData *, NSURLResponse *, NSError *)) {
 	if (done && [req.URL.absoluteString containsString:@"lyrics"]) RLNoteLyricsURL(req.URL, @"task");
+	if (done && [req.URL.host hasSuffix:@"openapi.tidal.com"] && [req valueForHTTPHeaderField:@"Authorization"]) RLTidalSeen(req);
+	if (done && [req.HTTPMethod ?: @"GET" isEqualToString:@"GET"] && RLArtistURL(req.URL))
+		return orig_dataTask(self, _cmd, req, ^(NSData *data, NSURLResponse *resp, NSError *err) {
+			if (err || !data || ![resp isKindOfClass:NSHTTPURLResponse.class] || ((NSHTTPURLResponse *)resp).statusCode != 200) return done(data, resp, err);
+			RLArtistPatch(req.URL, data, ^(NSData *patched) { done(patched ?: data, resp, err); });
+		});
+	if (done && [req.HTTPMethod ?: @"GET" isEqualToString:@"GET"] && [req.URL.host hasSuffix:@"tidal.com"] && [req.URL.path hasSuffix:@"/offlineTasks"])
+		return orig_dataTask(self, _cmd, req, ^(NSData *data, NSURLResponse *resp, NSError *err) {
+			done(data, resp, err);
+			if (!err && [resp isKindOfClass:NSHTTPURLResponse.class] && ((NSHTTPURLResponse *)resp).statusCode == 200) RLOfflineTasks(data);
+		});
 	NSString *relId = done ? RLLyricsTrackId(req.URL) : nil;
 	NSString *docId = done && !relId ? RLTrackWithLyricsId(req.URL) : nil;
 	NSString *trackId = relId ?: docId;
 	if (!trackId || !RLBool(@"enabled", YES)) return orig_dataTask(self, _cmd, req, done);
 	return orig_dataTask(self, _cmd, req, ^(NSData *data, NSURLResponse *resp, NSError *err) {
+		NSDictionary *kept = RLOfflineTrack(trackId);
+		if (kept && (err || !RLTidalHasLyrics(data, resp))) {
+			NSString *isrc = [kept[@"isrc"] length] ? kept[@"isrc"] : nil;
+			RLTrackSeen(kept[@"title"], isrc, [kept[@"duration"] doubleValue], trackId);
+			RLServe(req, relId != nil, trackId, err ? kept[@"doc"] : data, kept[@"title"], kept[@"artist"], isrc, [kept[@"duration"] doubleValue], data, resp, err, done);
+			return;
+		}
 		if (err || RLTidalHasLyrics(data, resp)) {
 			RLLog(@"TIDAL lyrics for %@: %@", trackId, err ? err.localizedDescription : @"present");
 			done(data, resp, err);
@@ -131,15 +181,7 @@ static NSURLSessionDataTask *hook_dataTask(NSURLSession *self, SEL _cmd, NSURLRe
 		RLTrackInfo(self, req, trackId, ^(NSString *title, NSString *artist, NSString *isrc, double duration) {
 			RLTrackSeen(title, isrc, duration, trackId);
 			if (!title.length || !artist.length) { RLLog(@"no lyrics for %@, track info failed", trackId); done(data, resp, err); return; }
-			__block BOOL sent = NO;
-			RLFetch(title, artist, isrc, duration, NO, ^(NSArray<RLLine *> *lines) {
-				if (sent) return;
-				sent = YES;
-				NSData *fake = lines.count ? (relId ? RLRelationshipDocument(RLLyricsObject(lines, trackId), req.URL.path) : RLTrackDocument(data, RLLyricsObject(lines, trackId), trackId)) : nil;
-				RLLog(@"no TIDAL lyrics for %@ (%@ — %@): %@", trackId, title, artist, fake ? [@"serving " stringByAppendingString:RLSourceName(lines) ?: @"?"] : @"no source has any either");
-				if (!fake) { done(data, resp, err); return; }
-				done(fake, [[NSHTTPURLResponse alloc] initWithURL:req.URL statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{ @"Content-Type": @"application/vnd.api+json" }], nil);
-			});
+			RLServe(req, relId != nil, trackId, data, title, artist, isrc, duration, data, resp, err, done);
 		});
 	});
 }
@@ -149,6 +191,7 @@ static NSURLSessionDataTask *hook_dataTask(NSURLSession *self, SEL _cmd, NSURLRe
 @implementation RLProbe
 + (BOOL)canInitWithRequest:(NSURLRequest *)request {
 	if ([request.URL.absoluteString containsString:@"lyrics"]) RLNoteLyricsURL(request.URL, @"load");
+	RLNoteTidalURL(request.URL);
 	return NO;
 }
 @end
@@ -156,7 +199,7 @@ static NSURLSessionDataTask *hook_dataTask(NSURLSession *self, SEL _cmd, NSURLRe
 static NSArray *(*orig_protocolClasses)(NSURLSessionConfiguration *, SEL);
 static NSArray *hook_protocolClasses(NSURLSessionConfiguration *self, SEL _cmd) {
 	NSArray *a = orig_protocolClasses(self, _cmd) ?: @[];
-	return [a containsObject:RLProbe.class] ? a : [@[ RLProbe.class ] arrayByAddingObjectsFromArray:a];
+	return [a containsObject:RLProbe.class] ? a : [@[ RLArtProtocolClass(), RLProbe.class ] arrayByAddingObjectsFromArray:a];
 }
 
 __attribute__((constructor)) static void RLLyricsInjectInit(void) {
@@ -171,6 +214,7 @@ __attribute__((constructor)) static void RLLyricsInjectInit(void) {
 
 	Class cfg = object_getClass(NSURLSessionConfiguration.defaultSessionConfiguration);
 	Method pm = class_getInstanceMethod(cfg, @selector(protocolClasses));
+	[NSURLProtocol registerClass:RLArtProtocolClass()];
 	if (!pm) return;
 	if (class_addMethod(cfg, @selector(protocolClasses), (IMP)hook_protocolClasses, method_getTypeEncoding(pm))) orig_protocolClasses = (void *)method_getImplementation(pm);
 	else orig_protocolClasses = (void *)method_setImplementation(pm, (IMP)hook_protocolClasses);

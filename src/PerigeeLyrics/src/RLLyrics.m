@@ -126,6 +126,91 @@ RLLine *RLMakeLine(double start, double end, NSMutableArray<RLSyl *> *main, NSMu
 	return line;
 }
 
+static NSArray<RLSyl *> *RLCutAtMarks(RLSyl *s) {
+	NSString *t = s.text;
+	NSMutableArray<NSString *> *pieces = [NSMutableArray array];
+	NSUInteger from = 0;
+	for (NSUInteger i = 0; i < t.length; i++) {
+		unichar c = [t characterAtIndex:i];
+		if ((c == '(' || c == '[' || c == '{') && i > from) {
+			[pieces addObject:[t substringWithRange:NSMakeRange(from, i - from)]];
+			from = i;
+		}
+		if (c == ')' || c == ']' || c == '}') {
+			NSUInteger end = i + 1;
+			while (end < t.length && [t characterAtIndex:end] == ' ') end++;
+			if (end < t.length) {
+				[pieces addObject:[t substringWithRange:NSMakeRange(from, end - from)]];
+				from = end;
+				i = end - 1;
+			}
+		}
+	}
+	if (from < t.length) [pieces addObject:[t substringFromIndex:from]];
+	if (pieces.count < 2) return @[ s ];
+	NSMutableArray<RLSyl *> *out = [NSMutableArray array];
+	double at = s.start;
+	for (NSUInteger i = 0; i < pieces.count; i++) {
+		double end = i + 1 == pieces.count ? s.end : at + (s.end - s.start) * pieces[i].length / t.length;
+		[out addObject:RLMakeSyl(pieces[i], at, end)];
+		at = end;
+	}
+	return out;
+}
+
+// (text) [text] = ad-libs to the background row, {text} = second singer on its own right-side line
+static NSArray<RLLine *> *RLBrackets(NSArray<RLLine *> *lines) {
+	NSCharacterSet *marks = [NSCharacterSet characterSetWithCharactersInString:@"()[]{}"];
+	NSMutableArray<RLLine *> *out = [NSMutableArray array];
+	for (RLLine *line in lines) {
+		if ([[[line.main valueForKey:@"text"] componentsJoinedByString:@""] rangeOfCharacterFromSet:marks].location == NSNotFound) {
+			[out addObject:line];
+			continue;
+		}
+		NSMutableArray<NSArray *> *runs = [NSMutableArray array];
+		NSInteger paren = 0, brace = 0;
+		RLSyl *last;
+		for (RLSyl *whole in line.main)
+			for (RLSyl *s in RLCutAtMarks(whole)) {
+				NSInteger opensP = 0, closesP = 0, opensB = 0, closesB = 0;
+				for (NSUInteger i = 0; i < s.text.length; i++) switch ([s.text characterAtIndex:i]) {
+						case '(': case '[': opensP++; break;
+						case ')': case ']': closesP++; break;
+						case '{': opensB++; break;
+						case '}': closesB++; break;
+					}
+				BOOL bg = paren > 0 || opensP, braced = brace > 0 || opensB;
+				paren = MAX(0, paren + opensP - closesP);
+				brace = MAX(0, brace + opensB - closesB);
+				NSString *text = [[s.text componentsSeparatedByCharactersInSet:marks] componentsJoinedByString:@""];
+				if (![text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length) {
+					if (last && [s.text hasSuffix:@" "] && ![last.text hasSuffix:@" "]) last.text = [last.text stringByAppendingString:@" "];
+					continue;
+				}
+				RLSyl *piece = RLMakeSyl(text, s.start, s.end);
+				if (!runs.count || [runs.lastObject[0] boolValue] != braced) [runs addObject:@[ @(braced), [NSMutableArray array], [NSMutableArray array] ]];
+				[runs.lastObject[bg ? 2 : 1] addObject:piece];
+				last = piece;
+			}
+		NSUInteger mainRun = [runs indexOfObjectPassingTest:^BOOL(NSArray *r, NSUInteger i, BOOL *stop) { return ![r[0] boolValue]; }];
+		if (mainRun == NSNotFound) mainRun = 0;
+		[runs enumerateObjectsUsingBlock:^(NSArray *r, NSUInteger i, BOOL *stop) {
+			BOOL isMain = i == mainRun, braced = [r[0] boolValue];
+			NSMutableArray<RLSyl *> *main = r[1], *bg = r[2];
+			if (isMain) [bg addObjectsFromArray:line.bg];
+			double s0 = INFINITY, e0 = -INFINITY;
+			for (RLSyl *x in [main arrayByAddingObjectsFromArray:bg]) s0 = MIN(s0, x.start), e0 = MAX(e0, x.end);
+			BOOL timed = e0 - s0 > 0.001;
+			RLLine *l = RLMakeLine(timed ? s0 : line.start, timed ? s0 : line.end, main, bg, isMain ? line.key : nil, braced || line.right);
+			if (!l) return;
+			if (isMain) l.tr = line.tr, l.mx = line.mx;
+			else l.key = @"";
+			[out addObject:l];
+		}];
+	}
+	return out;
+}
+
 #pragma mark - Network
 
 static NSInteger RLSend(NSString *url, NSDictionary *headers, NSData *post, NSTimeInterval timeout, NSData **out) {
@@ -158,15 +243,15 @@ static NSCache *gLyricsCache;
 
 void RLClearCache(void) { [gLyricsCache removeAllObjects]; }
 
-static const NSUInteger kRLDiskMax = 1000;
+static const NSUInteger kRLDiskMax = 5000;
 
-static void RLPruneDisk(NSString *dir) {
+void RLPruneDisk(NSString *dir, NSUInteger max) {
 	NSFileManager *fm = NSFileManager.defaultManager;
 	NSArray<NSURL *> *files = [fm contentsOfDirectoryAtURL:[NSURL fileURLWithPath:dir] includingPropertiesForKeys:@[ NSURLContentModificationDateKey ] options:0 error:nil];
-	if (files.count <= kRLDiskMax) return;
+	if (files.count <= max) return;
 	NSDate *(^date)(NSURL *) = ^NSDate *(NSURL *u) { NSDate *d; [u getResourceValue:&d forKey:NSURLContentModificationDateKey error:nil]; return d ?: NSDate.distantPast; };
 	files = [files sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) { return [date(b) compare:date(a)]; }];
-	for (NSURL *u in [files subarrayWithRange:NSMakeRange(kRLDiskMax, files.count - kRLDiskMax)]) [fm removeItemAtURL:u error:nil];
+	for (NSURL *u in [files subarrayWithRange:NSMakeRange(max, files.count - max)]) [fm removeItemAtURL:u error:nil];
 }
 
 static NSString *RLDiskPath(NSString *key) {
@@ -175,7 +260,7 @@ static NSString *RLDiskPath(NSString *key) {
 	dispatch_once(&once, ^{
 		dir = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"RadiantTidal"];
 		[NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
-		RLPruneDisk(dir);
+		RLPruneDisk(dir, kRLDiskMax);
 	});
 	NSData *k = [key dataUsingEncoding:NSUTF8StringEncoding];
 	unsigned char h[CC_SHA256_DIGEST_LENGTH];
@@ -185,10 +270,14 @@ static NSString *RLDiskPath(NSString *key) {
 	return [dir stringByAppendingPathComponent:name];
 }
 
-#define kRLSources (@[ @"spicy", @"unison", @"binilyrics", @"musixmatch", @"lrclib" ])
+#define kRLSources (@[ @"spicy", @"unison", @"binilyrics", @"betterlyrics", @"youlyplus", @"paxsenix", @"lrclib", @"kugou", @"musixmatch" ])
 
 static NSString *RLDiskFile(NSString *base, NSString *source) {
 	return [base stringByAppendingPathExtension:source];
+}
+
+NSString *RLSourceLabel(NSString *source) {
+	return source ? @{ @"spicy": @"Spicy Lyrics", @"unison": @"Unison", @"binilyrics": @"BiniLyrics", @"musixmatch": @"Musixmatch", @"lrclib": @"LRCLIB", @"betterlyrics": @"BetterLyrics", @"youlyplus": @"YouLy+", @"paxsenix": @"Paxsenix", @"kugou": @"KuGou" }[source] : nil;
 }
 
 static NSArray<RLLine *> *RLParseAs(NSString *source, NSData *d, BOOL romanize) {
@@ -196,34 +285,20 @@ static NSArray<RLLine *> *RLParseAs(NSString *source, NSData *d, BOOL romanize) 
 	NSAttributedString *credit;
 	NSArray *lines = [source isEqualToString:@"musixmatch"] ? RLParseMxm(d)
 		: [source isEqualToString:@"spicy"] ? RLParseSpicy(d, romanize, &credit)
-		: [source isEqualToString:@"lrclib"] ? RLParseLrclib(d)
+		: [source isEqualToString:@"lrclib"] || [source isEqualToString:@"kugou"] ? RLParseLrclib(d)
+		: [source isEqualToString:@"youlyplus"] ? RLParseYouly(d)
+		: [source isEqualToString:@"paxsenix"] ? RLParsePax(d, romanize)
 		: RLParseTTML(d, romanize);
+	if (lines.count && RLBool(@"brackets", YES)) lines = RLBrackets(lines);
 	if (!lines.count) return nil;
-	NSString *name = @{ @"spicy": @"Spicy Lyrics", @"unison": @"Unison", @"binilyrics": @"BiniLyrics", @"musixmatch": @"Musixmatch", @"lrclib": @"LRCLIB" }[source];
-	objc_setAssociatedObject(lines, @selector(RLSourceName:), name, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-	objc_setAssociatedObject(lines, @selector(RLCredit:), credit, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	if (romanize) RLRomanize(lines);
+	objc_setAssociatedObject(lines, @selector(RLSourceName:), RLSourceLabel(source), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	objc_setAssociatedObject(lines, @selector(RLCredit:), credit ?: [[NSAttributedString alloc] initWithString:[NSString stringWithFormat:RLL(@"Lyrics provided by %@", @"가사 제공: %@"), RLSourceLabel(source)]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	return lines;
 }
 
 NSString *RLSourceName(NSArray<RLLine *> *lines) { return lines ? objc_getAssociatedObject(lines, @selector(RLSourceName:)) : nil; }
 NSAttributedString *RLCredit(NSArray<RLLine *> *lines) { return lines ? objc_getAssociatedObject(lines, @selector(RLCredit:)) : nil; }
-
-static NSArray<RLLine *> *RLFromDisk(NSString *base, BOOL romanize) {
-	for (NSString *source in kRLSources) {
-		NSString *path = RLDiskFile(base, source);
-		NSArray *lines = RLParseAs(source, [NSData dataWithContentsOfFile:path], romanize);
-		if (!lines) continue;
-		[NSFileManager.defaultManager setAttributes:@{ NSFileModificationDate: NSDate.date } ofItemAtPath:path error:nil];
-		RLLog(@"%lu lines from disk cache (%@)", (unsigned long)lines.count, source);
-		return lines;
-	}
-	return nil;
-}
-
-static void RLDiskWrite(NSString *base, NSString *source, NSData *d) {
-	for (NSString *s in kRLSources) [NSFileManager.defaultManager removeItemAtPath:RLDiskFile(base, s) error:nil];
-	if (d) [d writeToFile:RLDiskFile(base, source) atomically:YES];
-}
 
 double RLClock(NSString *s) {
 	double t = 0;
@@ -231,9 +306,19 @@ double RLClock(NSString *s) {
 	return t;
 }
 
-// "0" is where the old synth flag was, so lyrics cached before RL 2.0 still hit
+// trailing 1: the disk cache keeps every source's answer, older entries only held the winner
 static NSString *RLFetchKey(NSString *title, NSString *artist) {
-	return [NSString stringWithFormat:@"%@\n%@\n%d0", title, artist, RLBool(@"romanize", NO)];
+	return [NSString stringWithFormat:@"%@\n%@\n%d1", title, artist, RLBool(@"romanize", NO)];
+}
+
+static NSString *RLPickKey(NSString *title, NSString *artist) { return [NSString stringWithFormat:@"%@\n%@", title, artist]; }
+
+NSString *RLPicked(NSString *title, NSString *artist) { return [RLDefaults dictionaryForKey:@"rl.picks"][RLPickKey(title, artist)]; }
+
+void RLPick(NSString *title, NSString *artist, NSString *source) {
+	NSMutableDictionary *picks = [[RLDefaults dictionaryForKey:@"rl.picks"] mutableCopy] ?: [NSMutableDictionary dictionary];
+	picks[RLPickKey(title, artist)] = source;
+	RLSet(@"picks", picks);
 }
 
 static NSInteger RLScore(NSArray<RLLine *> *lines) {
@@ -260,9 +345,9 @@ static BOOL RLSameWords(NSSet *a, NSSet *b) {
 }
 
 @interface RLJob : NSObject
-@property (nonatomic) NSMutableArray *dones;
+@property (nonatomic) NSMutableArray *dones, *keeps, *settles;
 @property (nonatomic) NSArray<RLLine *> *lines;
-@property (nonatomic, copy) NSString *source;
+@property (nonatomic, copy) NSString *source, *pick;
 @property (nonatomic) NSData *payload;
 @property (nonatomic) NSInteger score;
 @property (nonatomic) NSMutableArray<RLJob *> *seen;
@@ -271,72 +356,120 @@ static BOOL RLSameWords(NSSet *a, NSSet *b) {
 @implementation RLJob
 @end
 
+static RLJob *RLCandidate(NSString *source, NSData *d, BOOL romanize) {
+	NSArray *lines = RLParseAs(source, d, romanize);
+	if (!lines) return nil;
+	RLJob *c = [RLJob new];
+	c.lines = lines;
+	c.source = source;
+	c.payload = d;
+	// Musixmatch word timing is often off: its word sync beats line-only sources but loses to any other word source
+	c.score = ([source isEqualToString:@"musixmatch"] ? MIN(RLScore(lines), 1) : RLScore(lines)) * 10 + (NSInteger)(kRLSources.count - [kRLSources indexOfObject:source]);
+	c.grams = RLGrams(lines);
+	return c;
+}
+
+// sources agreeing outrank better timing (a source can answer another song with the same title); the user's pick outranks both
+static RLJob *RLBest(NSArray<RLJob *> *seen, NSString *pick, NSInteger *agree) {
+	RLJob *best;
+	NSInteger bestRank = NSIntegerMin;
+	for (RLJob *x in seen) {
+		NSInteger n = 0;
+		for (RLJob *y in seen) n += y != x && RLSameWords(x.grams, y.grams);
+		NSInteger rank = ([x.source isEqualToString:pick] ? 1000000 : 0) + n * 100 + x.score;
+		if (rank <= bestRank) continue;
+		bestRank = rank, best = x;
+		if (agree) *agree = n;
+	}
+	return best;
+}
+
+static BOOL RLChoose(RLJob *j) {
+	NSInteger agree = 0;
+	RLJob *best = RLBest(j.seen, j.pick, &agree);
+	if (!best || best.lines == j.lines) return NO;
+	RLLog(@"%@: %lu lines (score %ld, %ld agree%@)%@", best.source, (unsigned long)best.lines.count, (long)best.score, (long)agree, [best.source isEqualToString:j.pick] ? @", picked" : @"", j.lines ? [@" replacing " stringByAppendingString:j.source] : @"");
+	j.lines = best.lines;
+	j.source = best.source;
+	return YES;
+}
+
+static void RLDeliver(NSArray *dones, NSArray *lines) {
+	for (void (^f)(NSArray *) in dones) dispatch_async(dispatch_get_main_queue(), ^{ f(lines); });
+}
+
+static RLJob *RLFromDisk(NSString *base, BOOL romanize) {
+	RLJob *j = [RLJob new];
+	j.seen = [NSMutableArray array];
+	for (NSString *source in kRLSources) {
+		NSString *path = RLDiskFile(base, source);
+		RLJob *c = RLCandidate(source, [NSData dataWithContentsOfFile:path], romanize);
+		if (!c) continue;
+		[NSFileManager.defaultManager setAttributes:@{ NSFileModificationDate: NSDate.date } ofItemAtPath:path error:nil];
+		[j.seen addObject:c];
+	}
+	if (!j.seen.count) return nil;
+	RLLog(@"%lu sources from disk cache", (unsigned long)j.seen.count);
+	return j;
+}
+
+static void RLDiskWrite(NSString *base, NSArray<RLJob *> *seen) {
+	for (NSString *s in kRLSources) [NSFileManager.defaultManager removeItemAtPath:RLDiskFile(base, s) error:nil];
+	for (RLJob *c in seen) [c.payload writeToFile:RLDiskFile(base, c.source) atomically:YES];
+}
+
 static dispatch_queue_t gFetchQ;
+static NSMutableDictionary<NSString *, RLJob *> *gJobs;
 
 // Every source is asked at once; the first answer shows and a better one (word timing over line timing)
 // replaces it, so done can run more than once.
-void RLFetch(NSString *title, NSString *artist, NSString *isrc, double duration, BOOL flush, void (^done)(NSArray<RLLine *> *lines)) {
-	static NSMutableDictionary<NSString *, RLJob *> *jobs;
+static void RLFetchIn(NSString *title, NSString *artist, NSString *isrc, double duration, BOOL flush, NSString *keep, void (^done)(NSArray<RLLine *> *lines), dispatch_block_t settled) {
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
 		gFetchQ = dispatch_queue_create("rl.fetch", DISPATCH_QUEUE_SERIAL);
 		gLyricsCache = [NSCache new];
-		jobs = [NSMutableDictionary dictionary];
+		gJobs = [NSMutableDictionary dictionary];
 	});
 	dispatch_queue_t queue = gFetchQ;
 	BOOL romanize = RLBool(@"romanize", NO);
-	NSString *key = RLFetchKey(title, artist);
+	NSString *key = RLFetchKey(title, artist), *pick = RLPicked(title, artist);
 
 	dispatch_async(queue, ^{
-		RLJob *job = jobs[key];
+		RLJob *job = gJobs[key];
 		if (job) {
 			[job.dones addObject:done];
-			NSArray *lines = job.lines;
-			if (lines) dispatch_async(dispatch_get_main_queue(), ^{ done(lines); });
+			if (keep) [job.keeps addObject:keep];
+			if (settled) [job.settles addObject:settled];
+			job.pick = pick;
+			if (RLChoose(job)) RLDeliver(job.dones, job.lines);
+			else if (job.lines) RLDeliver(@[ done ], job.lines);
 			return;
 		}
-		NSString *base = RLDiskPath(key);
-		NSArray *hit = flush ? nil : [gLyricsCache objectForKey:key] ?: RLFromDisk(base, romanize);
+		NSString *base = RLDiskPath(key), *kept = keep ?: [RLOfflineDir(title, artist, duration) stringByAppendingPathComponent:@"lyrics"];
+		RLJob *hit = flush ? nil : [gLyricsCache objectForKey:key] ?: RLFromDisk(base, romanize) ?: (kept ? RLFromDisk(kept, romanize) : nil);
 		if (hit) {
 			[gLyricsCache setObject:hit forKey:key];
-			dispatch_async(dispatch_get_main_queue(), ^{ done(hit); });
+			hit.pick = pick;
+			RLChoose(hit);
+			RLDeliver(@[ done ], hit.lines);
+			if (keep) RLDiskWrite(keep, hit.seen);
+			if (settled) settled();
 			return;
 		}
-		if (flush) RLDiskWrite(base, nil, nil);
+		if (flush) RLDiskWrite(base, nil);
 		RLJob *j = [RLJob new];
 		j.dones = [NSMutableArray arrayWithObject:done];
-		jobs[key] = j;
-		void (^send)(NSArray *) = ^(NSArray *lines) {
-			for (void (^f)(NSArray *) in j.dones) dispatch_async(dispatch_get_main_queue(), ^{ f(lines); });
-		};
+		j.keeps = [NSMutableArray arrayWithObjects:kept, nil];
+		j.settles = [NSMutableArray arrayWithObjects:settled, nil];
+		j.seen = [NSMutableArray array];
+		j.pick = pick;
+		gJobs[key] = j;
 
 		void (^offer)(NSString *, NSData *) = ^(NSString *source, NSData *d) {
-			NSArray *lines = RLParseAs(source, d, romanize);
-			if (!lines) return;
-			dispatch_async(queue, ^{
-				RLJob *c = [RLJob new];
-				c.lines = lines;
-				c.source = source;
-				c.payload = d;
-				c.score = RLScore(lines);
-				c.grams = RLGrams(lines);
-				if (!j.seen) j.seen = [NSMutableArray array];
+			RLJob *c = RLCandidate(source, d, romanize);
+			if (c) dispatch_async(queue, ^{
 				[j.seen addObject:c];
-				// sources agreeing outrank better timing: a source can answer another song with the same title
-				RLJob *best;
-				NSInteger bestRank = NSIntegerMin, cur = NSIntegerMin, agree = 0;
-				for (RLJob *x in j.seen) {
-					NSInteger n = 0;
-					for (RLJob *y in j.seen) n += y != x && RLSameWords(x.grams, y.grams);
-					if (x.lines == j.lines) cur = n * 10 + x.score;
-					if (n * 10 + x.score > bestRank) bestRank = n * 10 + x.score, best = x, agree = n;
-				}
-				if (j.lines && bestRank <= cur) return;
-				RLLog(@"%@: %lu lines (score %ld, %ld agree)%@", best.source, (unsigned long)best.lines.count, (long)best.score, (long)agree, j.lines ? [@" replacing " stringByAppendingString:j.source] : @"");
-				j.lines = best.lines;
-				j.source = best.source;
-				j.payload = best.payload;
-				send(best.lines);
+				if (RLChoose(j)) RLDeliver(j.dones, j.lines);
 			});
 		};
 		dispatch_group_t group = dispatch_group_create();
@@ -346,13 +479,41 @@ void RLFetch(NSString *title, NSString *artist, NSString *isrc, double duration,
 		dispatch_group_async(group, net, ^{ offer(@"lrclib", RLLrclibGet(title, artist, duration)); });
 		dispatch_group_async(group, net, ^{ offer(@"spicy", RLSpicyGet(title, artist, isrc, duration)); });
 		dispatch_group_async(group, net, ^{ offer(@"musixmatch", RLMxmGet(title, artist, isrc, duration)); });
+		dispatch_group_async(group, net, ^{ offer(@"betterlyrics", RLBetterGet(title, artist, duration)); });
+		dispatch_group_async(group, net, ^{ offer(@"youlyplus", RLYoulyGet(title, artist, isrc, duration)); });
+		dispatch_group_async(group, net, ^{ offer(@"paxsenix", RLPaxGet(title, artist, duration)); });
+		dispatch_group_async(group, net, ^{ offer(@"kugou", RLKugouGet(title, artist, duration)); });
 		dispatch_group_notify(group, queue, ^{
-			[jobs removeObjectForKey:key];
+			[gJobs removeObjectForKey:key];
 			if (j.lines) {
-				[gLyricsCache setObject:j.lines forKey:key];
-				RLDiskWrite(base, j.source, j.payload);
-			} else send(nil);
+				[gLyricsCache setObject:j forKey:key];
+				RLDiskWrite(base, j.seen);
+				for (NSString *k in j.keeps) RLDiskWrite(k, j.seen);
+			} else RLDeliver(j.dones, nil);
+			j.dones = nil;
 			RLLog(@"lyrics settled: %@", j.source ?: @"none");
+			for (dispatch_block_t f in j.settles) f();
 		});
+	});
+}
+
+void RLFetch(NSString *title, NSString *artist, NSString *isrc, double duration, BOOL flush, void (^done)(NSArray<RLLine *> *lines)) {
+	RLFetchIn(title, artist, isrc, duration, flush, nil, done, nil);
+}
+
+void RLFetchKeep(NSString *title, NSString *artist, NSString *isrc, double duration, NSString *keep, dispatch_block_t settled) {
+	RLFetchIn(title, artist, isrc, duration, NO, keep, ^(NSArray<RLLine *> *lines) {}, settled);
+}
+
+void RLProviders(NSString *title, NSString *artist, void (^done)(NSArray<NSString *> *sources, NSString *autoSource)) {
+	if (!gFetchQ || !title || !artist) { done(@[], nil); return; }
+	NSString *key = RLFetchKey(title, artist);
+	dispatch_async(gFetchQ, ^{
+		RLJob *j = gJobs[key] ?: [gLyricsCache objectForKey:key];
+		if (!j && (j = RLFromDisk(RLDiskPath(key), RLBool(@"romanize", NO)))) [gLyricsCache setObject:j forKey:key];
+		NSArray *have = [j.seen valueForKey:@"source"] ?: @[];
+		NSArray *sources = [kRLSources filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF IN %@", have]];
+		NSString *autoSource = RLBest(j.seen, nil, NULL).source;
+		dispatch_async(dispatch_get_main_queue(), ^{ done(sources, autoSource); });
 	});
 }
