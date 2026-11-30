@@ -3,3 +3,6 @@ packages/
 *.ipa
 *.dylib
 *.deb
+src/PerigeeLyrics/src/SpicyKey.h
+.env
+src/HeadphoneEQ/models.json

@@ -1,11 +1,11 @@
 #!/bin/sh
-# Order = load order: TidalLockLyrics must hook setNowPlayingInfo: first, TidalHaptics after it; TidalKaraoke before TidalLoudness (audio stages run in load order).
+# Order = load order: TidalLockLyrics must hook setNowPlayingInfo: first, TidalHaptics after it; TidalQuickSeek, TidalKaraoke, TidalHeadphoneEQ, then TidalLoudness (audio stages run in load order; QuickSeek's fade must come before Karaoke's delay, Loudness's limiter catches EQ peaks).
 set -e
 cd "$(dirname "$0")"
 
 export TT_BUILD="${TT_BUILD:-$(git describe --tags 2>/dev/null || echo dev)}"
 export TT_BUILD="${TT_BUILD#v}"
-ipa="${1:-TIDAL Music_ HiFi Sound_2.223.0_decrypted.ipa}"
+ipa="${1:-TIDAL Music_ HiFi Sound_2.226.0_decrypted.ipa}"
 [ -f "$ipa" ] || { echo "IPA not found: $ipa" >&2; exit 1; }
 tidal=$(python3 -c '
 import plistlib, re, sys, zipfile
@@ -24,7 +24,10 @@ src/PerigeeLyrics/PerigeeLyrics.dylib
 src/Meanings/TidalMeanings.dylib
 src/KoreanSearch/TidalKoreanSearch.dylib
 src/Offline/TidalOffline.dylib
+src/Monochrome/TidalMonochrome.dylib
+src/QuickSeek/TidalQuickSeek.dylib
 src/Karaoke/TidalKaraoke.dylib
+src/HeadphoneEQ/TidalHeadphoneEQ.dylib
 src/Loudness/TidalLoudness.dylib
 src/LiquidTab/TidalLiquidTab.dylib
 src/Haptics/TidalHaptics.dylib
@@ -32,10 +35,29 @@ src/Core/TidalCore.dylib
 "
 
 for d in $dylibs; do ./"$(dirname "$d")"/build.sh; done
+src/WatchLyrics/build.sh
 
-cyan -w -i "$ipa" -o "$out" -f $dylibs --overwrite
+cyan -i "$ipa" -o "$out" -f $dylibs --overwrite
 
 tmp=$(mktemp -d)
+# cyan only injects into the iPhone app; TIDAL's watch app gets TidalWatchLyrics with cyan's insert_dylib
+if wapp=$(unzip -Z1 "$out" | grep -m1 -E '^Payload/[^/]+\.app/Watch/[^/]+\.app/Info\.plist$'); then
+	wapp=${wapp%/Info.plist}
+	idylib=$(find "$(dirname "$(readlink -f "$(command -v cyan)")")/.." -path "*/cyan/tools/$(uname -s)/$(uname -m)/insert_dylib" | head -1)
+	unzip -o -q "$out" "$wapp/*" -d "$tmp"
+	wbin="$wapp/$(python3 -c 'import plistlib, sys; print(plistlib.load(open(sys.argv[1], "rb"))["CFBundleExecutable"])' "$tmp/$wapp/Info.plist")"
+	"$idylib" --weak --inplace --all-yes @executable_path/Frameworks/TidalWatchLyrics.dylib "$tmp/$wbin" >/dev/null
+	mkdir -p "$tmp/$wapp/Frameworks"
+	cp src/WatchLyrics/TidalWatchLyrics.dylib "$tmp/$wapp/Frameworks/"
+	# arm64_32 runs on every Apple Watch; dropping arm64 cuts ~50 MB the iPhone has to push to the watch over Bluetooth
+	lipo=$(command -v lipo || echo "${THEOS:-$HOME/theos}/toolchain/linux/iphone/bin/lipo")
+	find "$tmp/$wapp" -type f | while read -r f; do
+		if "$lipo" -info "$f" 2>/dev/null | grep -q '^Architectures in the fat file'; then
+			"$lipo" -thin arm64_32 "$f" -output "$f.thin" && mv "$f.thin" "$f"
+		fi
+	done
+	(cd "$tmp" && zip -q -r "$out" "$wapp")
+fi
 unzip -o -q "$out" 'Payload/*/Info.plist' -d "$tmp"
 python3 - "$tmp" <<'PY'
 import glob, plistlib, sys
