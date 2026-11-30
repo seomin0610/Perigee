@@ -11,10 +11,10 @@ rm -rf .theos/obj
 mkdir -p .theos/obj
 
 if lib=$(xcrun --sdk watchos --show-sdk-path 2>/dev/null); then
-	cc="xcrun clang" inc=$(xcrun --sdk iphoneos --show-sdk-path) lipo=lipo ldid=ldid
+	cc="xcrun clang" inc=$(xcrun --sdk iphoneos --show-sdk-path) lipo=lipo sign="codesign -f -s -"
 else
 	bin="$THEOS/toolchain/linux/iphone/bin"
-	cc="$bin/clang" inc="$THEOS/sdks/iPhoneOS27.2.sdk" lib=.theos/watchos-stub lipo="$bin/lipo" ldid="$bin/ldid" ld=-fuse-ld=lld
+	cc="$bin/clang" inc="$THEOS/sdks/iPhoneOS27.2.sdk" lib=.theos/watchos-stub lipo="$bin/lipo" sign="$bin/ldid -S" ld=-fuse-ld=lld
 	[ -d "$inc" ] || { echo "iPhoneOS27.2.sdk not found in $THEOS/sdks" >&2; exit 1; }
 	[ -f "$lib/System/Library/Frameworks/CoreText.framework/CoreText.tbd" ] || python3 - "$inc" "$lib" <<'PY'
 import glob, os, re, sys
@@ -44,5 +44,5 @@ for a in arm64_32 arm64; do
 		-install_name @executable_path/Frameworks/$out .theos/obj/$a-*.o -o .theos/obj/$a.dylib
 done
 $lipo -create .theos/obj/arm64_32.dylib .theos/obj/arm64.dylib -output $out
-$ldid -S $out
+$sign $out
 echo "==> $(pwd)/$out"
