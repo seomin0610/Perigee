@@ -120,46 +120,6 @@ static NSURL *LLTidalCover(NSURLRequest *trackReq) {
 
 #pragma mark - Apple Music
 
-static NSString *gToken;
-static NSDate *gTokenExp;
-
-static NSString *LLAppleToken(void) {
-	if (gToken && gTokenExp.timeIntervalSinceNow > 300) return gToken;
-	NSDictionary *ua = @{ @"User-Agent": @"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15" };
-	NSString *html = LLGetText([NSURL URLWithString:@"https://music.apple.com/us/browse"], ua);
-	NSArray *scripts = html ? [[NSRegularExpression regularExpressionWithPattern:@"/assets/index[^\"'\\s]*\\.js" options:0 error:nil] matchesInString:html options:0 range:NSMakeRange(0, html.length)] : @[];
-	for (NSTextCheckingResult *m in scripts) {
-		NSString *js = LLGetText([NSURL URLWithString:[@"https://music.apple.com" stringByAppendingString:[html substringWithRange:m.range]]], ua);
-		NSString *jwt = LLFirstMatch(js, @"eyJ[A-Za-z0-9_-]+\\.eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+", 0);
-		if (!jwt) continue;
-		NSString *payload = [[[jwt componentsSeparatedByString:@"."][1] stringByReplacingOccurrencesOfString:@"-" withString:@"+"] stringByReplacingOccurrencesOfString:@"_" withString:@"/"];
-		while (payload.length % 4) payload = [payload stringByAppendingString:@"="];
-		NSData *pd = [[NSData alloc] initWithBase64EncodedString:payload options:0];
-		NSDictionary *claims = pd ? LLAs([NSJSONSerialization JSONObjectWithData:pd options:0 error:nil], NSDictionary.class) : nil;
-		gToken = jwt;
-		gTokenExp = [claims[@"exp"] respondsToSelector:@selector(doubleValue)] ? [NSDate dateWithTimeIntervalSince1970:[claims[@"exp"] doubleValue]] : [NSDate dateWithTimeIntervalSinceNow:3600];
-		return jwt;
-	}
-	LLLog(@"Apple Music token not found (%lu scripts)", (unsigned long)scripts.count);
-	return nil;
-}
-
-static NSString *LLNorm(NSString *s) {
-	s = [s.lowercaseString stringByReplacingOccurrencesOfString:@"\\s*[\\(\\[][^\\)\\]]*[\\)\\]]" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)];
-	s = [s stringByReplacingOccurrencesOfString:@" - (single|ep)$" withString:@"" options:NSRegularExpressionSearch range:NSMakeRange(0, s.length)];
-	NSMutableString *out = [NSMutableString string];
-	[s enumerateSubstringsInRange:NSMakeRange(0, s.length) options:NSStringEnumerationByComposedCharacterSequences usingBlock:^(NSString *c, NSRange r, NSRange er, BOOL *stop) {
-		if ([c rangeOfCharacterFromSet:NSCharacterSet.alphanumericCharacterSet].location != NSNotFound) [out appendString:c];
-	}];
-	return out;
-}
-
-static BOOL LLSame(NSString *a, NSString *b) {
-	a = LLNorm(a);
-	b = LLNorm(b);
-	return a.length && b.length && ([a hasPrefix:b] || [b hasPrefix:a]);
-}
-
 static NSURL *LLFetchHLS(NSString *master, NSURL *dst) {
 	if ([dst checkResourceIsReachableAndReturnError:nil]) return dst;
 	NSURL *base = [NSURL URLWithString:master];
@@ -196,46 +156,22 @@ static NSURL *LLFetchHLS(NSString *master, NSURL *dst) {
 	return [all writeToURL:dst atomically:YES] ? dst : nil;
 }
 
-static NSString *LLVideoURL(NSDictionary *ev, NSArray<NSString *> *keys) {
-	for (NSString *k in keys) {
-		NSString *v = LLAs(LLAs(ev[k], NSDictionary.class)[@"video"], NSString.class);
-		if (v.length) return v;
-	}
-	return nil;
-}
-
 static NSString *LLAppleCover(NSString *album, NSString *artist, NSURL **square, NSURL **tall) {
-	NSString *token = LLAppleToken();
-	if (!token) return nil;
 	NSString *firstArtist = [artist componentsSeparatedByString:@", "].firstObject;
-	NSURLComponents *c = [NSURLComponents componentsWithString:@"https://amp-api.music.apple.com/v1/catalog/us/search"];
+	NSURLComponents *c = [NSURLComponents componentsWithString:@"https://perigee.waterwave.space/api/cover"];
 	c.queryItems = @[
-		[NSURLQueryItem queryItemWithName:@"term" value:[NSString stringWithFormat:@"%@ %@", album, firstArtist]],
-		[NSURLQueryItem queryItemWithName:@"types" value:@"albums"],
-		[NSURLQueryItem queryItemWithName:@"limit" value:@"10"],
-		[NSURLQueryItem queryItemWithName:@"extend" value:@"editorialVideo"],
+		[NSURLQueryItem queryItemWithName:@"album" value:album],
+		[NSURLQueryItem queryItemWithName:@"artist" value:firstArtist ?: @""],
 	];
-	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:c.URL];
-	[req setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
-	[req setValue:@"https://music.apple.com" forHTTPHeaderField:@"Origin"];
-	NSData *data = LLGet(req);
-	if (!data) gToken = nil;
+	NSData *data = LLGet([NSURLRequest requestWithURL:c.URL]);
 	NSDictionary *json = data ? LLAs([NSJSONSerialization JSONObjectWithData:data options:0 error:nil], NSDictionary.class) : nil;
-	NSArray *albums = LLAs(LLAs(LLAs(json[@"results"], NSDictionary.class)[@"albums"], NSDictionary.class)[@"data"], NSArray.class);
-	for (NSDictionary *a in albums) {
-		NSDictionary *attrs = LLAs(LLAs(a, NSDictionary.class)[@"attributes"], NSDictionary.class);
-		NSDictionary *ev = LLAs(attrs[@"editorialVideo"], NSDictionary.class);
-		if (!ev || !LLSame(attrs[@"name"], album) || !LLSame(attrs[@"artistName"], firstArtist)) continue;
-		NSString *aid = LLAs(a[@"id"], NSString.class) ?: @"x";
-		NSString *sq = LLVideoURL(ev, @[ @"motionSquareVideo1x1", @"motionDetailSquare" ]);
-		NSString *tl = LLVideoURL(ev, @[ @"motionTallVideo3x4", @"motionDetailTall" ]);
-		if (sq) *square = LLFetchHLS(sq, [LLCacheDir() URLByAppendingPathComponent:[NSString stringWithFormat:@"am-%@-1x1.mp4", aid]]);
-		if (tl) *tall = LLFetchHLS(tl, [LLCacheDir() URLByAppendingPathComponent:[NSString stringWithFormat:@"am-%@-3x4.mp4", aid]]);
-		LLLog(@"Apple Music motion cover for %@: %@ (square %@, tall %@)", album, attrs[@"name"], *square ? @"ok" : @"-", *tall ? @"ok" : @"-");
-		if (*square || *tall) return [@"am-" stringByAppendingString:aid];
-	}
-	LLLog(@"Apple Music: no motion cover for %@ — %@ (%lu albums)", album, firstArtist, (unsigned long)albums.count);
-	return nil;
+	NSDictionary *ac = LLAs(json[@"animatedCover"], NSDictionary.class);
+	NSString *sq = LLAs(ac[@"square"], NSString.class), *tl = LLAs(ac[@"tall"], NSString.class);
+	NSString *aid = [@"am-" stringByAppendingString:LLFirstMatch(sq ?: tl, @"/([0-9a-f]{8}-[0-9a-f-]{27})/", 1) ?: @"x"];
+	if (sq) *square = LLFetchHLS(sq, [LLCacheDir() URLByAppendingPathComponent:[aid stringByAppendingString:@"-1x1.mp4"]]);
+	if (tl) *tall = LLFetchHLS(tl, [LLCacheDir() URLByAppendingPathComponent:[aid stringByAppendingString:@"-3x4.mp4"]]);
+	LLLog(@"Apple Music motion cover for %@: square %@, tall %@", album, *square ? @"ok" : @"-", *tall ? @"ok" : @"-");
+	return *square || *tall ? aid : nil;
 }
 
 #pragma mark - Artwork

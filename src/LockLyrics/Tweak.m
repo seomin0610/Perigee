@@ -191,7 +191,8 @@ static double LLElapsed(NSDictionary *info, double at, double now) {
 }
 
 static NSString *LLLineAt(NSDictionary *info, double t) {
-	if (!LLOn(@"lyrics")) return nil;
+	NSNumber *rate = info[MPNowPlayingInfoPropertyPlaybackRate];
+	if (!LLOn(@"lyrics") || (rate && !rate.doubleValue)) return nil;
 	NSArray<LLLine *> *lines = LLLines(info);
 	NSInteger i = -1;
 	for (NSInteger j = 0; j < (NSInteger)lines.count && lines[j].start <= t; j++) i = j;
