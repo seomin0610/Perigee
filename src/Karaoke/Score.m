@@ -1,6 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <UIKit/UIKit.h>
+#import <dlfcn.h>
 #import <mach/mach_time.h>
 #import <stdatomic.h>
 #import "DSP.h"
@@ -167,8 +168,12 @@ static void KRTrackStart(AVPlayerItem *item) {
 	if (gTrack) atomic_store(&gTrack->cancelled, true);
 	gTrack = nil, gTrackTail = 0;
 	NSURL *url = ((AVURLAsset *)item.asset).URL;
+	static NSURL *(*file)(NSURL *);
+	if (!file) file = dlsym(RTLD_DEFAULT, "TTAudioFile");
+	if (file) url = file(url);
+	if (!url.isFileURL) return;
 	double seconds = CMTimeGetSeconds(item.asset.duration);
-	if (!url.isFileURL || !isfinite(seconds) || seconds <= 0) return;
+	if (!isfinite(seconds) || seconds <= 0) return;
 	KRTrack *t = [KRTrack new];
 	t->item = url.absoluteString.hash;
 	t->capacity = (unsigned)(seconds * 44100 / 1024) + 256;
@@ -290,7 +295,7 @@ static BOOL KRWanted(void) {
 
 static AVPlayer *KRPlayer(void) {
 	for (AVPlayer *p in gPlayers)
-		if (p.rate > 0 && !p.currentItem.presentationSize.width) return p;
+		if (p.rate > 0 && !p.muted && !p.currentItem.presentationSize.width) return p;
 	return nil;
 }
 
@@ -377,11 +382,11 @@ static void KRFinish(void) {
 	if (sung >= kMinSung) {
 		int pitch, rhythm, phrase, score = KRTallyScore(&gTally, &pitch, &rhythm, &phrase);
 		const unsigned *g = gTally.grades;
-		NSString *parts = [NSString stringWithFormat:KRL(@"Pitch %d · Rhythm %d · Phrases %u/%u\nVibrato %u · Long tones %u", @"음정 %d · 리듬 %d · 소절 %u/%u\n비브라토 %u · 롱톤 %u"), pitch,
+		NSString *parts = [NSString stringWithFormat:KRL(@"Pitch %d, Rhythm %d, Phrases %u/%u\nVibrato %u, Long tones %u", @"음정 %d, 리듬 %d, 소절 %u/%u\n비브라토 %u, 롱톤 %u"), pitch,
 		                                             rhythm, gTally.cleared, gTally.phrases, gTally.vibratos, gTally.longTones];
-		NSString *counts = [NSString stringWithFormat:@"Perfect %u · Cool %u · Good %u · Bad %u · Miss %u", g[3], g[2], g[1], g[0], g[4]];
-		KRLog(@"score %d for %@ (%@ · %@, you sang %.0f ms behind, %u mic frames moved back an octave and a fifth or so)", score, gTitle,
-		      [parts stringByReplacingOccurrencesOfString:@"\n" withString:@" · "], counts, gLag.lag * 1000, gFixed + gSmooth.fixed);
+		NSString *counts = [NSString stringWithFormat:@"Perfect %u, Cool %u, Good %u, Bad %u, Miss %u", g[3], g[2], g[1], g[0], g[4]];
+		KRLog(@"score %d for %@ (%@, %@, you sang %.0f ms behind, %u mic frames moved back an octave and a fifth or so)", score, gTitle,
+		      [parts stringByReplacingOccurrencesOfString:@"\n" withString:@", "], counts, gLag.lag * 1000, gFixed + gSmooth.fixed);
 		UIViewController *top = UIApplication.sharedApplication.applicationState == UIApplicationStateActive ? KRTop() : nil;
 		if (top && ![top isKindOfClass:KRResult.class]) {
 			KRResult *r = [KRResult new];
@@ -572,6 +577,40 @@ static void KRHUD(BOOL show) {
 	KRBarShow(w, CGRectGetMaxY(gHUD.frame) + 6);
 }
 
+#pragma mark - Lyrics
+
+static NSData *gLines;
+static __weak NSArray *gLinesSeen;
+
+// Perigee Lyrics' lines: 0 = still loading, 1 = only score inside gLines, 2 = no lyrics to go by, score everything.
+// Its timing is sometimes off, so ±1 s; line-synced lyrics run each line to the next one, so a line counts for 10 s at most.
+static int KRLyrics(void) {
+	Class c = NSClassFromString(@"RLStore");
+	id store = [c respondsToSelector:@selector(shared)] ? [c performSelector:@selector(shared)] : nil;
+	if (!store || !gTitle || ![[store valueForKey:@"title"] isEqual:gTitle]) return 2;
+	NSInteger status = [[store valueForKey:@"status"] integerValue];
+	if (status == 1) return 0;
+	NSArray *lines = status == 2 ? [store valueForKey:@"lines"] : nil;
+	if (!lines.count) return 2;
+	if (lines != gLinesSeen) {
+		NSMutableData *d = [NSMutableData data];
+		for (id l in lines) {
+			double s = [[l valueForKey:@"start"] doubleValue], span[2] = { s - 1, fmin([[l valueForKey:@"end"] doubleValue], s + 10) + 1 };
+			[d appendBytes:span length:sizeof span];
+		}
+		gLines = d, gLinesSeen = lines;
+		KRLog(@"lyrics: scoring only inside %lu lines", (unsigned long)lines.count);
+	}
+	return 1;
+}
+
+static BOOL KRSung(double t) {
+	const double *s = gLines.bytes;
+	for (NSUInteger i = 0; i + 1 < gLines.length / sizeof(double); i += 2)
+		if (t >= s[i] && t <= s[i + 1]) return YES;
+	return NO;
+}
+
 #pragma mark - Tick
 
 static void KRStop(void) {
@@ -628,9 +667,11 @@ static void KRTick(void) {
 	unsigned ready = gTrack ? atomic_load_explicit(&gTrack->count, memory_order_acquire) : 0;
 	const KRFrame *track = gTrack ? gTrack->frames.bytes : NULL;
 	int key = KRKey();
-	double shift = key ? KRShiftDelay() : 0;
-	for (; gTrackTail < ready && track[gTrackTail].time + shift < song + 6; gTrackTail++) {
+	double shift = key ? KRShiftDelay() : 0, offset = [NSUserDefaults.standardUserDefaults doubleForKey:@"rl.offsetMs"] / 1000;
+	int lyrics = KRLyrics();
+	for (; lyrics && gTrackTail < ready && track[gTrackTail].time + shift < song + 6; gTrackTail++) {
 		KRFrame r = track[gTrackTail];
+		if (lyrics == 1 && !KRSung(r.time + offset)) r.note = r.alt[0] = r.alt[1] = 0;
 		r.time += shift;
 		if (r.time < song - 1) continue;
 		if (r.note > 0) r.note += key;
@@ -697,7 +738,7 @@ void KRScoreSet(BOOL on) {
 NSString *KRScoreStatus(void) {
 	if (AVAudioSession.sharedInstance.recordPermission == AVAudioSessionRecordPermissionDenied)
 		return KRL(@"Needs microphone access (Settings > TIDAL)", @"마이크 권한이 필요해요 (설정 > TIDAL)");
-	return KRL(@"Compares your pitch with the singer's · earphones recommended", @"부른 음정을 원곡 목소리와 비교해요 · 이어폰 권장");
+	return KRL(@"Compares your pitch with the singer's. Earphones recommended", @"부른 음정을 원곡 목소리와 비교해요. 이어폰 권장");
 }
 
 void KRScoreInit(void) {
