@@ -8,14 +8,14 @@ Perigee for TIDAL
 |---|---|
 | [Core](src/Core) | Settings hub: installed tweaks and versions, on/off, every tweak's settings, update notice |
 | [LockLyrics](src/LockLyrics) | Current lyric line and animated artwork on the lock screen |
-| [WatchLyrics](src/WatchLyrics) | Current lyric line in TIDAL's Apple Watch app (from LRCLIB) |
+| [WatchLyrics](src/WatchLyrics) | Current lyric line in TIDAL's Apple Watch app |
 | [Meanings](src/Meanings) | Genius annotations for lyric lines |
 | [Haptics](src/Haptics) | Apple Music Haptics for TIDAL |
 | [KoreanSearch](src/KoreanSearch) | Find songs by their Korean titles |
 | [LiquidTab](src/LiquidTab) | The iOS 26 system tab bar |
 | [Privacy](src/Privacy) | Blocks TIDAL's trackers |
 | [Offline](src/Offline) | Download offline tracks from v1 playbackinfo instead of v2 trackManifests |
-| [Loudness](src/Loudness) | Same volume from song to song (TIDAL normalizes by album) |
+| [Loudness](src/Loudness) | Same volume from song to song |
 | [Karaoke](src/Karaoke) | Turns the vocals down, like a karaoke track |
 | [Monochrome](src/Monochrome) | Plays songs TIDAL won't stream (label-blocked) from [Monochrome](https://github.com/monochrome-music/monochrome), then YouTube Music |
 | [SideloadFix](src/SideloadFix) | Stay logged in after sideloading (always include it) |
