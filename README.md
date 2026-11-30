@@ -33,7 +33,7 @@ Perigee Lyrics is based on [Radiant Lyrics](https://radiant-lyrics.org) by [meow
 </h3>
 
 
-## Download (includes tweaks for the Watch)
+## Download (Includes the Apple Watch app with WatchLyrics)
 <h3 align="center">
 <a href="https://altdirect.app/?url=https://waterwave.space/PerigeeWatch.json"><img src="https://altdirect.app/assets/png/AltSource_Blue.png" target="_blank" width="200"></a>
 &nbsp;
