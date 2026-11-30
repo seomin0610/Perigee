@@ -414,7 +414,7 @@ static NSDictionary *HTAnalyzeFile(NSURL *file) {
 static NSURL *HTCache(NSString *track) {
 	NSURL *dir = [[NSFileManager.defaultManager URLsForDirectory:NSCachesDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"TidalHaptics"];
 	[NSFileManager.defaultManager createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
-	return [dir URLByAppendingPathComponent:[track stringByAppendingString:@".2.plist"]];
+	return [dir URLByAppendingPathComponent:[track stringByAppendingString:@".10.plist"]];
 }
 
 static void HTUse(NSString *track, NSDictionary *d) {
@@ -521,7 +521,7 @@ static void HTRumble(NSArray<CHHapticParameterCurveControlPoint *> *points) {
 
 static AVPlayer *HTPlayer(void) {
 	for (AVPlayer *p in gPlayers)
-		if (p.rate > 0 && !p.currentItem.presentationSize.width) return p;
+		if (p.rate > 0 && !p.muted && !p.currentItem.presentationSize.width) return p;
 	return nil;
 }
 
@@ -539,6 +539,9 @@ static void HTStop(void) {
 static void HTTick(void) {
 	AVPlayer *p = HTPlayer();
 	if (!p || !HTOwn() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return HTStop();
+	static __weak AVPlayer *followed;
+	if (p != followed) HTLog(@"following %@ %p at %.2f s", p.class, p, CMTimeGetSeconds(p.currentTime));
+	followed = p;
 	NSString *track = HTMatch(gInfo)[2];
 	if ([track length] && (![track isEqualToString:gTrack] || (gLoad == HTFailed && CACurrentMediaTime() - gFailedAt > 30))) HTLoad(track);
 	double now = CMTimeGetSeconds(p.currentTime) + kLead, rate = p.rate;
@@ -563,6 +566,12 @@ static void HTTick(void) {
 		                                                parameters:@[ HTParam(CHHapticEventParameterIDHapticIntensity, power),
 		                                                              HTParam(CHHapticEventParameterIDHapticSharpness, t.sharpness) ]
 		                                              relativeTime:in]];
+		if (power >= 0.5f)
+			[events addObject:[[CHHapticEvent alloc] initWithEventType:CHHapticEventTypeHapticContinuous
+			                                                parameters:@[ HTParam(CHHapticEventParameterIDHapticIntensity, power * 0.8f),
+			                                                              HTParam(CHHapticEventParameterIDHapticSharpness, t.kind == HTKick ? 0 : 0.5f) ]
+			                                              relativeTime:in
+			                                                  duration:t.kind == HTKick ? 0.08 : 0.05]];
 	}
 	gUntil = end;
 	if (events.count) {

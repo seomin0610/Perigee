@@ -4,7 +4,7 @@ Music Haptics for TIDAL iOS: the iPhone taps along with the song.
 
 ## Song analysis (default)
 
-TIDAL streams FairPlay HLS, which can't be tapped, so the song's audio is fetched separately: v1 playbackinfo at LOW quality with Perigee's v1 login (TidalCore, Settings > Advanced) returns a plain AAC file. It is decoded to mono 22.05 kHz and analysed once (`Analyze.c`): a low band (under 150 Hz) and a mid band (around 2.5 kHz) are filtered, their onsets picked as kick and snare taps, and the low band's loudness becomes a rumble. Results are cached per track in Caches/TidalHaptics. Core Haptics plays them in sync with TIDAL's AVPlayer.
+TIDAL streams FairPlay HLS, which can't be tapped, so the song's audio is fetched separately: v1 playbackinfo at LOW quality with Perigee's v1 login (TidalCore, Settings > Advanced) returns a plain AAC file. It is decoded to mono 22.05 kHz and analysed once (`Analyze.c`): kicks are picked from per-bin rises in 30 to 200 Hz (a kick still shows over a held bass note), snares and claps from a mid band (around 2.5 kHz), kept only when their 1 to 8 kHz spectrum is noise-like (guitar strums and sung syllables are not)., and the low band's loudness becomes a rumble. Results are cached per track in Caches/TidalHaptics. Core Haptics plays them in sync with TIDAL's AVPlayer.
 
 Follows: Everything (taps and rumble), Beat (taps only) or Bass (kick taps and rumble). Strength 50 to 200%. Plays only while TIDAL is on screen (Core Haptics stops in the background).
 
