@@ -206,7 +206,7 @@ static NSArray *hook_protocolClasses(NSURLSessionConfiguration *self, SEL _cmd) 
 		@{ @"header": KSL(@"Where to look", @"찾는 곳"),
 		   @"items": @[
 			   @{ @"type": @"switch", @"key": @"ks.itunes", @"default": @YES, @"title": @"Apple Music", @"set": again,
-			      @"detail": KSL(@"US and Korean store titles of the same track", @"같은 곡의 미국·한국 스토어 제목 대조") },
+			      @"detail": KSL(@"US and Korean store titles of the same track", @"같은 곡의 미국과 한국 스토어 제목 대조") },
 			   @{ @"type": @"switch", @"key": @"ks.musicbrainz", @"default": @YES, @"title": @"MusicBrainz", @"set": again,
 			      @"detail": KSL(@"ISRC: exactly the same recording", @"ISRC로 같은 녹음을 정확히 집어냄") },
 			   @{ @"type": @"switch", @"key": @"ks.komca", @"default": @YES, @"title": KSL(@"KOMCA", @"한국음악저작권협회"), @"set": again,

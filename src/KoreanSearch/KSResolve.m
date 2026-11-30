@@ -339,7 +339,7 @@ static NSDictionary *KSMarked(NSDictionary *track, NSString *koreanTitle) {
 	NSString *mark = koreanTitle.length && !KSKoreanTitleMatches(KSStr(track[@"title"]), koreanTitle) ? koreanTitle : @"한국어 검색";
 	NSString *version = KSStr(track[@"version"]);
 	NSMutableDictionary *marked = [track mutableCopy];
-	marked[@"version"] = version.length ? [NSString stringWithFormat:@"%@ · %@", version, mark] : mark;
+	marked[@"version"] = version.length ? [NSString stringWithFormat:@"%@, %@", version, mark] : mark;
 	return marked;
 }
 

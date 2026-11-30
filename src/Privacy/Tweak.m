@@ -54,6 +54,29 @@ static NSInteger PVGroup(NSURL *url) {
 	return -1;
 }
 
+// EventProducer deletes only events whose Id comes back in an SQS SendMessageBatchResponse; the rest stay queued and go out once unblocked
+static NSData *PVEventBatchAck(NSURLRequest *r) {
+	NSData *body = r.HTTPBody;
+	if (!body && r.HTTPBodyStream) {
+		NSMutableData *d = [NSMutableData data];
+		NSInputStream *s = r.HTTPBodyStream;
+		uint8_t buf[16384];
+		NSInteger n;
+		[s open];
+		while ((n = [s read:buf maxLength:sizeof buf]) > 0) [d appendBytes:buf length:n];
+		[s close];
+		body = d;
+	}
+	NSMutableString *xml = [@"<SendMessageBatchResponse><SendMessageBatchResult>" mutableCopy];
+	for (NSString *pair in [[[NSString alloc] initWithData:body ?: NSData.data encoding:NSUTF8StringEncoding] componentsSeparatedByString:@"&"]) {
+		NSRange eq = [pair rangeOfString:@"="];
+		if (eq.location == NSNotFound || ![[pair substringToIndex:eq.location] hasSuffix:@".Id"]) continue;
+		[xml appendFormat:@"<SendMessageBatchResultEntry><Id>%@</Id></SendMessageBatchResultEntry>", [pair substringFromIndex:NSMaxRange(eq)].stringByRemovingPercentEncoding];
+	}
+	[xml appendString:@"</SendMessageBatchResult></SendMessageBatchResponse>"];
+	return [xml dataUsingEncoding:NSUTF8StringEncoding];
+}
+
 @interface PVProtocol : NSURLProtocol
 @end
 
@@ -64,9 +87,11 @@ static NSInteger PVGroup(NSURL *url) {
 	NSURL *url = self.request.URL;
 	NSInteger g = PVGroup(url);
 	if (g >= 0 && atomic_fetch_add(&gBlocked[g], 1) == 0) PVLog(@"blocking %@", url.host);
-	NSHTTPURLResponse *r = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1" headerFields:@{ @"Content-Type": @"application/json" }];
+	BOOL sqs = [url.host.lowercaseString isEqualToString:@"ec.tidal.com"];
+	NSHTTPURLResponse *r = [[NSHTTPURLResponse alloc] initWithURL:url statusCode:200 HTTPVersion:@"HTTP/1.1"
+	                                                 headerFields:@{ @"Content-Type": sqs ? @"text/xml" : @"application/json" }];
 	[self.client URLProtocol:self didReceiveResponse:r cacheStoragePolicy:NSURLCacheStorageNotAllowed];
-	[self.client URLProtocol:self didLoadData:[@"{}" dataUsingEncoding:NSUTF8StringEncoding]];
+	[self.client URLProtocol:self didLoadData:sqs ? PVEventBatchAck(self.request) : [@"{}" dataUsingEncoding:NSUTF8StringEncoding]];
 	[self.client URLProtocolDidFinishLoading:self];
 }
 - (void)stopLoading {}
@@ -99,25 +124,25 @@ static NSString *(^PVFooter(NSString *text, NSRange groups))(void) {
 	                                        PVL(@"Datadog's recording of the screen", @"Datadog 화면 녹화 (와이어프레임)")) mutableCopy];
 	replay[@"indent"] = @YES;
 	replay[@"visible"] = ^BOOL { return !PVOn(PVDatadog); };
-	NSMutableDictionary *tidal = [PVSwitch(PVTidal, PVL(@"Usage and play reports", @"사용·재생 기록"),
+	NSMutableDictionary *tidal = [PVSwitch(PVTidal, PVL(@"Usage and play reports", @"사용과 재생 기록"),
 	                                       PVL(@"TIDAL's own event collector and offline play reports", @"TIDAL 자체 수집기와 오프라인 재생 보고")) mutableCopy];
 	tidal[@"confirm"] = @[ PVL(@"Block play reports?", @"재생 기록을 막을까요?"),
 	                       PVL(@"TIDAL pays artists from these reports: your plays may not count toward their payouts. Recently Played and recommendations may also stop following what you listen to.",
-	                           @"TIDAL은 이 기록으로 아티스트에게 정산해요. 막으면 내가 들은 곡이 아티스트 정산에 제대로 반영되지 않을 수 있어요. 최근 재생·추천에도 반영이 안 될 수 있어요."),
+	                           @"TIDAL은 이 기록으로 아티스트에게 정산해요. 막으면 내가 들은 곡이 아티스트 정산에 제대로 반영되지 않을 수 있어요. 최근 재생과 추천에도 반영이 안 될 수 있어요."),
 	                       PVL(@"Block", @"막기") ];
 	return @[
 		@{ @"header": PVL(@"Trackers", @"추적 서비스"),
 		   @"items": @[
 			   PVSwitch(PVDatadog, PVL(@"App monitoring", @"앱 모니터링"),
-			            PVL(@"Datadog: screens, taps, requests, errors, crashes, Session Replay", @"Datadog: 화면·탭·요청·에러·크래시·화면 기록")),
+			            PVL(@"Datadog: screens, taps, requests, errors, crashes, Session Replay", @"Datadog: 화면, 탭, 요청, 에러, 크래시, 화면 기록")),
 			   replay,
 			   PVSwitch(PVCrash, PVL(@"Crash reports", @"크래시 리포트"),
 			            PVL(@"Firebase Crashlytics: with the list of loaded tweaks", @"Firebase Crashlytics: 로드된 트윅 목록 포함")),
 			   PVSwitch(PVBraze, PVL(@"Marketing", @"마케팅"),
-			            PVL(@"Braze: sessions, events, push token, device info", @"Braze: 세션·이벤트·푸시 토큰·기기 정보")),
+			            PVL(@"Braze: sessions, events, push token, device info", @"Braze: 세션, 이벤트, 푸시 토큰, 기기 정보")),
 		   ],
 		   @"footer": PVFooter(PVL(@"Applies right away. With Braze blocked, TIDAL's messages and banners sent through it stop too.",
-		                           @"바로 적용돼요. Braze를 막으면 TIDAL이 Braze로 보내는 메시지·배너도 안 와요."), NSMakeRange(PVDatadog, PVTidal)) },
+		                           @"바로 적용돼요. Braze를 막으면 TIDAL이 Braze로 보내는 메시지와 배너도 안 와요."), NSMakeRange(PVDatadog, PVTidal)) },
 		@{ @"header": @"TIDAL",
 		   @"items": @[ tidal ],
 		   @"footer": PVFooter(nil, NSMakeRange(PVTidal, 1)) },

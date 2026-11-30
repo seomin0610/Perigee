@@ -143,9 +143,9 @@ static NSString *LDStatus(void) {
 		           @"지금 곡은 Perigee 오디오를 안 거쳐요(일시정지, 저장한 곡, 보조 로그인 없음). 이런 곡은 볼륨을 줄이기만 해요.");
 	float squeeze = 20 * log10f(atomic_exchange(&gSqueeze, 1)), bass = atomic_load(&gNowBass), treble = atomic_load(&gNowTreble);
 	NSMutableString *s = [NSMutableString stringWithFormat:LDL(@"This song %+.1f dB", @"이 곡 %+.1f dB"), 20 * log10f(atomic_load(&gNowGain))];
-	if (squeeze < -0.1f) [s appendFormat:LDL(@" · limiter up to %.1f dB", @" · 리미터 최대 %.1f dB"), squeeze];
+	if (squeeze < -0.1f) [s appendFormat:LDL(@", limiter up to %.1f dB", @", 리미터 최대 %.1f dB"), squeeze];
 	if (bass > 0.05f || treble > 0.05f)
-		[s appendFormat:LDL(@" · EQ bass %+.1f, treble %+.1f, lift %+.1f dB", @" · EQ 저음 %+.1f, 고음 %+.1f, 전체 %+.1f dB"), bass, treble, 20 * log10f(atomic_load(&gNowLift))];
+		[s appendFormat:LDL(@", EQ bass %+.1f, treble %+.1f, lift %+.1f dB", @", EQ 저음 %+.1f, 고음 %+.1f, 전체 %+.1f dB"), bass, treble, 20 * log10f(atomic_load(&gNowLift))];
 	return s;
 }
 
@@ -189,7 +189,7 @@ static void LDSwap(Class c, SEL sel, IMP imp, void *orig) {
 			   @{ @"type": @"switch", @"key": kBoost, @"default": @YES, @"title": LDL(@"Raise quiet songs", @"조용한 곡 키우기"),
 			      @"detail": LDL(@"Plays the DRM-free stream from Secondary Login", @"보조 로그인으로 DRM 없는 스트림 재생") },
 			   @{ @"type": @"switch", @"key": kEQ, @"default": @YES, @"title": LDL(@"Volume-aware EQ", @"볼륨 맞춤 EQ"), @"indent": @YES,
-			      @"detail": LDL(@"Keeps bass and treble at low phone volume", @"폰 볼륨을 줄여도 저음·고음 유지"), @"visible": ^BOOL { return LDBoostOn(); },
+			      @"detail": LDL(@"Keeps bass and treble at low phone volume", @"폰 볼륨을 줄여도 저음과 고음 유지"), @"visible": ^BOOL { return LDBoostOn(); },
 			      @"set": ^(id v) { atomic_store(&gEQ, [v boolValue]); } },
 			   @{ @"type": @"choice", @"key": kOffset, @"default": @0, @"title": LDL(@"Level", @"기준 음량"),
 			      @"options": @[ @[ @0, LDL(@"TIDAL default", @"TIDAL 기본") ], @[ @-4, @"−4 dB" ], @[ @-8, @"−8 dB" ] ] },
@@ -199,7 +199,7 @@ static void LDSwap(Class c, SEL sel, IMP imp, void *orig) {
 		                  @"Volume-aware EQ adds back the bass and treble you hear less at low phone volume.",
 		                  @"다음 곡부터 곡마다 볼륨 하나를 정해 같은 크기로 맞춰요. 곡 안에서는 볼륨을 건드리지 않아요. "
 		                  @"조용한 곡 키우기는 보조 로그인(고급)이 필요하고, 키우다 넘치는 순간만 리미터가 눌러줘요. 로그인이 없으면 큰 곡을 줄이기만 해요. "
-		                  @"볼륨 맞춤 EQ는 폰 볼륨을 낮췄을 때 덜 들리는 저음·고음을 채워줘요.") },
+		                  @"볼륨 맞춤 EQ는 폰 볼륨을 낮췄을 때 덜 들리는 저음과 고음을 채워줘요.") },
 	];
 }
 @end

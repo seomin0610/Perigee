@@ -455,7 +455,7 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 	if (s == 0) return MTL(@"Hold a line of the lyrics to read what it means.", @"가사 줄을 길게 누르면 해설을 볼 수 있어요.");
 	if (s == 1) {
 		NSString *help = MTL(@"Optional. Works without one; a token is only needed if Genius keeps blocking (free: genius.com/api-clients → New API Client, any name and website → Generate Access Token).",
-		                     @"없어도 돼요. Genius가 계속 막을 때만 필요해요 (무료: genius.com/api-clients → New API Client, 이름·웹사이트 아무거나 → Generate Access Token).");
+		                     @"없어도 돼요. Genius가 계속 막을 때만 필요해요 (무료: genius.com/api-clients → New API Client, 이름과 웹사이트 아무거나 → Generate Access Token).");
 		return gGeniusStatus ? [NSString stringWithFormat:@"%@\n\n%@", gGeniusStatus, help] : help;
 	}
 	return MTL(@"Translates Genius's annotations with your own DeepL API key (deepl.com → Account → API keys; free keys ending in :fx work). The key is stored on this iPhone only, unencrypted.",
@@ -572,7 +572,7 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 		                   } } ],
 		   @"footer": ^NSString * {
 			   NSString *help = MTL(@"Optional. Works without one; a token is only needed if Genius keeps blocking (free: genius.com/api-clients → New API Client, any name and website → Generate Access Token).",
-			                        @"없어도 돼요. Genius가 계속 막을 때만 필요해요 (무료: genius.com/api-clients → New API Client, 이름·웹사이트 아무거나 → Generate Access Token).");
+			                        @"없어도 돼요. Genius가 계속 막을 때만 필요해요 (무료: genius.com/api-clients → New API Client, 이름과 웹사이트 아무거나 → Generate Access Token).");
 			   return gGeniusStatus ? [NSString stringWithFormat:@"%@\n\n%@", gGeniusStatus, help] : help;
 		   } },
 		@{ @"header": MTL(@"DeepL translation", @"DeepL 번역"),
@@ -724,7 +724,7 @@ static UILabel *MTLabel(NSString *text, UIFont *font, UIColor *color) {
 		[_stack addArrangedSubview:body];
 	}
 	[self.view setNeedsLayout];
-	_source.text = gDeepLError ?: translated ? MTL(@"Genius · translated by DeepL", @"Genius · 번역 DeepL") : @"Genius";
+	_source.text = gDeepLError ?: translated ? MTL(@"Genius, translated by DeepL", @"Genius, 번역 DeepL") : @"Genius";
 }
 
 - (void)translate {
