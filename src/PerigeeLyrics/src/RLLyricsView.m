@@ -1350,6 +1350,7 @@ static RLLyricsView *gCache;
 	for (NSValue *v in rects) bottom = MAX(bottom, CGRectGetMaxY(v.CGRectValue));
 	CGFloat pad = bottom >= _tidalCS - t.bounds.size.height ? _tidalCS - bottom : 0;
 	if (fabs(pad - _tidalPad) < 1) return;
+	if (pad < _tidalPad && _lastUserScroll > 0 && !_dragging && !_unsynced) _lastUserScroll = 0;
 	_tidalPad = pad;
 	RLLog(@"tidal pad %.0f (content %.0f)", pad, _tidalCS);
 	if (_focus >= 0) _focus = -3;
