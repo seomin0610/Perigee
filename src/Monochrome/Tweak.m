@@ -205,8 +205,12 @@ static void MCResolve(NSString *track, NSURLRequest *manifest, void (^done)(NSAr
 			});
 			CFRunLoopWakeUp((__bridge CFRunLoopRef)me->_runLoop);
 		};
-		// 401 is an expired token TIDAL refreshes and retries
-		NSString *track = MC_WATCH && http.statusCode / 100 == 4 && http.statusCode != 401 ? MCPlayback(req.URL) : nil;
+		NSString *track = MC_WATCH && http.statusCode / 100 == 4 ? MCPlayback(req.URL) : nil;
+		if (track) {
+			NSInteger sub = [MCAs(MCAt(MCJSON(d, 0), @"subStatus"), NSNumber.class) integerValue];
+			MCLog(@"%@: playbackinfo %ld subStatus %ld", track, (long)http.statusCode, (long)sub);
+			if (http.statusCode == 401 && (sub == 6001 || sub == 6005 || sub == 11002 || sub == 11003)) track = nil;
+		}
 		if (track) return MCResolve(track, req, ^(NSArray<NSURL *> *parts, NSDictionary *info) {
 			if (!parts) return answer(http.statusCode, d, nil);
 			MCLog(@"%@: TIDAL won't stream it, playing %@", track, parts.firstObject.host);
