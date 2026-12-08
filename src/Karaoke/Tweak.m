@@ -1,5 +1,6 @@
 #import <AudioToolbox/AudioToolbox.h>
 #import <dlfcn.h>
+#import <os/lock.h>
 #import <os/log.h>
 #import <stdatomic.h>
 #import "DSP.h"
@@ -108,6 +109,42 @@ AudioUnit KRIsolatorNew(double rate, unsigned maxFrames, AURenderCallback feed, 
 	return NULL;
 }
 
+typedef struct {
+	AudioUnit au;
+	double rate, latency;
+	unsigned max;
+} KRSpare;
+enum { kSpares = 4 };
+static KRSpare gSpare[kSpares];
+static os_unfair_lock gSpareLock = OS_UNFAIR_LOCK_INIT;
+
+static AudioUnit KRIsolatorTake(double rate, unsigned max, void *ref, double *latency) {
+	AudioUnit au = NULL;
+	os_unfair_lock_lock(&gSpareLock);
+	for (int i = 0; i < kSpares && !au; i++)
+		if (gSpare[i].au && gSpare[i].rate == rate && gSpare[i].max == max) au = gSpare[i].au, *latency = gSpare[i].latency, gSpare[i].au = NULL;
+	os_unfair_lock_unlock(&gSpareLock);
+	if (!au) {
+		KRLog(@"isolator: no spare for %.0f Hz, %u frames, setting one up", rate, max);
+		return KRIsolatorNew(rate, max, KRFeed, ref, NO, latency);
+	}
+	AURenderCallbackStruct cb = { KRFeed, ref };
+	AudioUnitSetProperty(au, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
+	AudioUnitReset(au, kAudioUnitScope_Global, 0);
+	return au;
+}
+
+static void KRIsolatorGive(KRSpare s) {
+	os_unfair_lock_lock(&gSpareLock);
+	int i = 0;
+	while (i < kSpares && gSpare[i].au) i++;
+	KRSpare old = {0};
+	if (i == kSpares) old = gSpare[0], memmove(gSpare, gSpare + 1, (kSpares - 1) * sizeof *gSpare), i = kSpares - 1;
+	gSpare[i] = s;
+	os_unfair_lock_unlock(&gSpareLock);
+	if (old.au) AudioUnitUninitialize(old.au), AudioComponentInstanceDispose(old.au);
+}
+
 // Key change: Apple's time-pitch unit at rate 1 pulls its input from a FIFO primed with kPrefill frames of silence,
 // since it may ask for more than the tap's buffer at once; that costs kPrefill frames of delay while the key is changed.
 static OSStatus KRShiftFeed(void *ref, AudioUnitRenderActionFlags *flags, const AudioTimeStamp *ts, UInt32 bus, UInt32 n, AudioBufferList *io) {
@@ -194,7 +231,8 @@ static void KRShift(KRTap *t, float **p, unsigned stride, size_t n) {
 
 static void KRFree(void *ctx) {
 	KRTap *t = ctx;
-	if (t->au) AudioUnitUninitialize(t->au), AudioComponentInstanceDispose(t->au);
+	if (t->au && !t->broken) KRIsolatorGive((KRSpare){ t->au, t->rate, t->latency, t->max });
+	else if (t->au) AudioUnitUninitialize(t->au), AudioComponentInstanceDispose(t->au);
 	if (t->shifter) AudioUnitUninitialize(t->shifter), AudioComponentInstanceDispose(t->shifter);
 	KRDSPFree(&t->dsp);
 	for (unsigned c = 0; c < KR_MAXCH; c++) free(t->out[c]), free(t->in[c]);
@@ -216,7 +254,7 @@ static void *KRPrepare(NSString *uri, double rate, unsigned ch, unsigned max) {
 	}
 	KRPitchInit(&t->pitch, rate);
 	double latency = 0;
-	if ([NSUserDefaults.standardUserDefaults integerForKey:kEngine] == 0) t->au = KRIsolatorNew(rate, max, KRFeed, t, NO, &latency);
+	if ([NSUserDefaults.standardUserDefaults integerForKey:kEngine] == 0) t->au = KRIsolatorTake(rate, max, t, &latency);
 	t->latency = latency;
 	if (!KRDSPInit(&t->dsp, rate, ch, t->au ? (unsigned)lround(latency * rate) : 0)) {
 		KRLog(@"can't process %u ch at %.0f Hz", ch, rate);

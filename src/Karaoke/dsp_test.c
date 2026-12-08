@@ -122,6 +122,12 @@ int main(void) {
 	for (int i = 256; i < kN; i++) assert(fabsf(il[i] - side[i - kLag]) < 1e-5f && fabsf(ir[i] + side[i - kLag]) < 1e-5f);
 	KRDSPFree(&d);
 
+	assert(KRDSPInit(&d, 48000, 2, kLag));
+	for (int i = 0; i < 256; i++) l[i] = sinf(i * 0.3f), r[i] = -l[i];
+	KRSubtract(&d, p, 1, 256, NULL, 0);
+	for (int i = 0; i < 256; i++) assert(l[i] == sinf(i * 0.3f) && r[i] == -l[i]);
+	KRDSPFree(&d);
+
 	float tone = voiced(44100, 220, 1, 0), rich = voiced(44100, 196, 8, 0), mic = voiced(48000, 330, 4, 0), hiss = voiced(44100, 0, 0, 1);
 	assert(fabsf(tone - 57) < 0.1f && fabsf(rich - 55) < 0.15f && fabsf(mic - 64) < 0.15f && hiss == 0);
 	assert(voiced(44100, 0, 0, 0) == 0);

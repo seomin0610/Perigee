@@ -55,14 +55,21 @@ void KRCenter(KRDSP *d, float **p, unsigned stride, size_t frames, float level) 
 }
 
 // vocal lags the input by len samples (the isolator's latency), so the dry signal is delayed by the same amount.
+// With vocals untouched the dry signal goes out undelayed (every song used to start one isolator latency late and silent);
+// the line keeps filling, so turning vocals down repeats that much once instead of a gap.
 void KRSubtract(KRDSP *d, float **p, unsigned stride, size_t frames, const float *vocal, float level) {
 	float from = d->level;
 	d->level = level;
+	int idle = !vocal && from == 0;
 	for (size_t i = 0; i < frames; i++) {
 		float k = vocal ? from + (level - from) * (i + 1) / frames : 0;
 		for (unsigned c = 0; c < d->ch; c++) {
 			float *x = &p[c][i * stride], y = *x;
-			if (d->len) y = d->delay[d->pos * d->ch + c], d->delay[d->pos * d->ch + c] = *x;
+			if (d->len) {
+				float *slot = &d->delay[d->pos * d->ch + c];
+				if (!idle) y = *slot;
+				*slot = *x;
+			}
 			*x = y - k * (vocal ? vocal[i] : 0);
 		}
 		if (d->len) d->pos = (d->pos + 1) % d->len;
