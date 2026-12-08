@@ -1,4 +1,5 @@
 #import <AVFoundation/AVFoundation.h>
+#import <UIKit/UIKit.h>
 #import <MediaToolbox/MediaToolbox.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
@@ -6,6 +7,7 @@
 #import <stdatomic.h>
 #import <mach/mach_time.h>
 #import "FlacMP4.h"
+#import "FragMP4.h"
 #import "TTAudio.h"
 
 void TTV1Token(void (^done)(NSString *token));
@@ -17,7 +19,7 @@ static unsigned gCount;
 static TTAudioSourceFn gSource;
 // not NSCache: it empties when the screen turns off
 static NSMutableDictionary<NSString *, NSDictionary *> *gV1;
-static char kURIKey, kTrackKey, kTapKey;
+static char kURIKey, kTrackKey, kTapKey, kRefKey;
 
 static void TTALog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 static void TTALog(NSString *fmt, ...) {
@@ -131,17 +133,6 @@ static NSURL *TTAFolder(void) {
 	return u;
 }
 
-static void TTAPrune(NSURL *dir, NSUInteger keep) {
-	NSDate * (^date)(NSURL *) = ^NSDate *(NSURL *u) {
-		NSDate *d;
-		[u getResourceValue:&d forKey:NSURLContentModificationDateKey error:nil];
-		return d ?: NSDate.distantPast;
-	};
-	NSArray<NSURL *> *files = [[NSFileManager.defaultManager contentsOfDirectoryAtURL:dir includingPropertiesForKeys:@[ NSURLContentModificationDateKey ] options:0 error:nil]
-	    sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) { return [date(b) compare:date(a)]; }];
-	for (NSUInteger i = keep; i < files.count; i++) [NSFileManager.defaultManager removeItemAtURL:files[i] error:nil];
-}
-
 static NSDictionary *TTAGain(id gain, id peak) {
 	return TTAAs(gain, NSNumber.class) && TTAAs(peak, NSNumber.class) ? @{ @"replayGain": gain, @"peakAmplitude": peak } : nil;
 }
@@ -172,8 +163,13 @@ static NSData *TTAV1Manifest(NSString *track, NSDictionary *info, NSString *uri)
 
 // Taps never run on HLS, so v1 plays as one file; it streams through a resource loader so playback starts on the first parts.
 static NSString *const kScheme = @"perigee";
-enum { kWindow = 6, kTries = 3 };
+enum { kWindow = 6, kTries = 3, kProbe = 4096 };
 static NSMutableDictionary *gStreams;
+static _Atomic int gHeadTracks;
+enum { kHeadParts = 3, kHeadMax = 16, kHeadScreen = 12 };
+static const CFTimeInterval kHeadTTL = 600;
+static NSMutableDictionary<NSString *, NSDictionary *> *gHeads;
+static NSString *const kWant = @"tt.audio.want";
 
 static dispatch_queue_t TTAQueue(void) {
 	static dispatch_queue_t q;
@@ -181,8 +177,61 @@ static dispatch_queue_t TTAQueue(void) {
 	dispatch_once(&once, ^{
 		q = dispatch_queue_create("TidalCore.v1", DISPATCH_QUEUE_SERIAL);
 		gStreams = [NSMutableDictionary dictionary];
+		gHeads = [NSMutableDictionary dictionary];
 	});
 	return q;
+}
+
+static _Atomic long long gCacheBytes;
+
+static NSArray<NSString *> *TTAQualities(void) { return @[ @"HI_RES_LOSSLESS", @"LOSSLESS", @"HIGH", @"LOW" ]; }
+
+static NSURL *TTANote(NSString *track, NSString *quality) {
+	return [TTAFolder() URLByAppendingPathComponent:[NSString stringWithFormat:@"%@-%@.json", track, quality]];
+}
+
+static NSDictionary *TTARead(NSURL *u) {
+	NSData *d = [NSData dataWithContentsOfURL:u];
+	return d ? TTAAs([NSJSONSerialization JSONObjectWithData:d options:0 error:nil], NSDictionary.class) : nil;
+}
+
+static NSDictionary *TTACached(NSString *track, NSString *quality) {
+	NSArray<NSString *> *qs = TTAQualities();
+	NSUInteger want = [qs indexOfObject:quality];
+	for (NSUInteger i = 0; want != NSNotFound && i <= want; i++) {
+		NSDictionary *note = TTARead(TTANote(track, qs[i]));
+		NSString *name = TTAAs(note[@"name"], NSString.class);
+		NSDictionary *info = TTAAs(note[@"info"], NSDictionary.class);
+		if (name && info && [NSFileManager.defaultManager fileExistsAtPath:[TTAFolder() URLByAppendingPathComponent:name].path]) return note;
+	}
+	return nil;
+}
+
+static void TTAPrune(NSURL *dir) {
+	long long limit = atomic_load(&gCacheBytes), total = 0;
+	NSFileManager *fm = NSFileManager.defaultManager;
+	NSDate * (^date)(NSURL *) = ^NSDate *(NSURL *u) {
+		NSDate *d;
+		[u getResourceValue:&d forKey:NSURLContentModificationDateKey error:nil];
+		return d ?: NSDate.distantPast;
+	};
+	NSArray<NSURL *> *files = [[fm contentsOfDirectoryAtURL:dir includingPropertiesForKeys:@[ NSURLContentModificationDateKey, NSURLFileSizeKey ] options:0 error:nil]
+	    sortedArrayUsingComparator:^NSComparisonResult(NSURL *a, NSURL *b) { return [date(b) compare:date(a)]; }];
+	NSMutableSet<NSString *> *kept = [NSMutableSet set];
+	NSUInteger n = 0;
+	for (NSURL *u in files) {
+		if ([u.pathExtension isEqualToString:@"json"]) continue;
+		NSNumber *size;
+		[u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+		total += size.longLongValue;
+		if (n++ && (limit ? total > limit : n > 6)) [fm removeItemAtURL:u error:nil];
+		else [kept addObject:u.lastPathComponent];
+	}
+	for (NSURL *u in files) {
+		if (![u.pathExtension isEqualToString:@"json"]) continue;
+		NSString *name = TTAAs(TTARead(u)[@"name"], NSString.class) ?: @"";
+		if (![kept containsObject:name] && !gStreams[name]) [fm removeItemAtURL:u error:nil];
+	}
 }
 
 static long long TTATotal(NSURLResponse *r) {
@@ -193,7 +242,7 @@ static long long TTATotal(NSURLResponse *r) {
 	return range && slash.location != NSNotFound ? [range substringFromIndex:NSMaxRange(slash)].longLongValue : 0;
 }
 
-static BOOL TTAFill(AVAssetResourceLoadingRequest *r, long long length, long long avail, NSData *(^read)(NSRange)) {
+static BOOL TTAFill(AVAssetResourceLoadingRequest *r, long long length, long long (^avail)(long long from), NSData *(^read)(NSRange)) {
 	AVAssetResourceLoadingContentInformationRequest *info = r.contentInformationRequest;
 	if (info) {
 		NSString *ext = r.request.URL.pathExtension;
@@ -204,7 +253,7 @@ static BOOL TTAFill(AVAssetResourceLoadingRequest *r, long long length, long lon
 	AVAssetResourceLoadingDataRequest *d = r.dataRequest;
 	if (d) {
 		long long end = d.requestsAllDataToEndOfResource ? length : MIN(d.requestedOffset + d.requestedLength, length);
-		long long from = d.currentOffset, to = MIN(avail, end);
+		long long from = d.currentOffset, to = MIN(avail(from), end);
 		if (to > from) [d respondWithData:read(NSMakeRange(from, to - from))];
 		if (d.currentOffset < end) return NO;
 	}
@@ -219,6 +268,10 @@ typedef struct {
 
 @interface TTAStream : NSObject <NSURLSessionDataDelegate>
 + (void)open:(NSArray<NSURL *> *)parts dest:(NSURL *)dest remux:(BOOL)remux ready:(void (^)(NSURL *uri))ready;
++ (void)head:(NSArray<NSURL *> *)parts dest:(NSURL *)dest;
+- (void)expire;
+- (void)claim;
+- (void)item:(BOOL)alive;
 - (void)add:(AVAssetResourceLoadingRequest *)r;
 - (void)drop:(AVAssetResourceLoadingRequest *)r;
 @end
@@ -229,13 +282,16 @@ typedef struct {
 	NSURL *_dest, *_uri;
 	TTAPart *_p;
 	NSMutableData *_buf;
-	long long _avail, _len;
+	long long _avail, _len, *_starts;
 	TTFlac *_flac;
-	NSUInteger _head, _next, _sized, _done;
+	TTFrag *_frag;
+	NSUInteger _head, _next, _sized, _done, _limit, _flying, _asks, _items;
+	NSMutableArray<NSMutableData *> *_pre;
 	NSMutableArray<AVAssetResourceLoadingRequest *> *_waiting;
 	NSURLSession *_session;
 	void (^_ready)(NSURL *);
 	CFAbsoluteTime _t0;
+	__weak AVPlayer *_kick;
 	BOOL _dead;
 }
 
@@ -249,31 +305,74 @@ typedef struct {
 			s->_ready = ^(NSURL *u) { first(u), ready(u); };
 			return;
 		}
-		s = [TTAStream new];
-		s->_parts = parts, s->_dest = dest, s->_ready = ready, s->_flac = remux ? TTFlacNew() : NULL;
-		s->_uri = [NSURL URLWithString:[NSString stringWithFormat:@"%@://v1/%@", kScheme, name]];
-		s->_p = calloc(parts.count, sizeof(TTAPart));
-		s->_waiting = [NSMutableArray array];
-		s->_t0 = CFAbsoluteTimeGetCurrent();
-		NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
-		c.timeoutIntervalForRequest = 8;
-		NSOperationQueue *q = [NSOperationQueue new];
-		q.underlyingQueue = TTAQueue();
-		s->_session = [NSURLSession sessionWithConfiguration:c delegate:s delegateQueue:q];
-		gStreams[name] = s;
-		for (NSUInteger i = 0; i < parts.count; i++) [s fetch:i];
+		[self start:parts dest:dest remux:remux limit:parts.count ready:ready];
+		((TTAStream *)gStreams[name])->_limit = MIN(kHeadParts, parts.count);
 	});
+}
+
++ (void)head:(NSArray<NSURL *> *)parts dest:(NSURL *)dest {
+	if (gStreams[dest.lastPathComponent] || [NSFileManager.defaultManager fileExistsAtPath:dest.path]) return;
+	[self start:parts dest:dest remux:NO limit:MIN(kHeadParts, parts.count) ready:^(NSURL *u) {}];
+}
+
++ (void)start:(NSArray<NSURL *> *)parts dest:(NSURL *)dest remux:(BOOL)remux limit:(NSUInteger)limit ready:(void (^)(NSURL *))ready {
+	TTAStream *s = [TTAStream new];
+	s->_parts = parts, s->_dest = dest, s->_ready = ready, s->_flac = remux ? TTFlacNew() : NULL, s->_limit = limit;
+	s->_uri = [NSURL URLWithString:[NSString stringWithFormat:@"%@://v1/%@", kScheme, dest.lastPathComponent]];
+	s->_p = calloc(parts.count, sizeof(TTAPart));
+	s->_waiting = [NSMutableArray array];
+	s->_pre = [NSMutableArray arrayWithCapacity:parts.count];
+	for (NSUInteger i = 0; i < parts.count; i++) [s->_pre addObject:[NSMutableData data]];
+	s->_t0 = CFAbsoluteTimeGetCurrent();
+	s->_session = [s session:limit == parts.count];
+	gStreams[dest.lastPathComponent] = s;
+	for (NSUInteger i = 0; i < parts.count; i++) [s fetch:i];
+}
+
+- (NSURLSession *)session:(BOOL)anyNetwork {
+	NSURLSessionConfiguration *c = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+	c.timeoutIntervalForRequest = 8;
+	c.allowsExpensiveNetworkAccess = c.allowsConstrainedNetworkAccess = anyNetwork;
+	NSOperationQueue *q = [NSOperationQueue new];
+	q.underlyingQueue = TTAQueue();
+	return [NSURLSession sessionWithConfiguration:c delegate:self delegateQueue:q];
+}
+
+- (BOOL)isHead { return _limit < _parts.count; }
+
+- (void)claim {
+	if (!self.isHead) return;
+	for (NSString *k in gHeads.allKeys)
+		if ([gHeads[k][@"name"] isEqual:_dest.lastPathComponent]) [gHeads removeObjectForKey:k];
+	TTALog(@"v1 %@: head %.0f s old, %lu parts ready", _dest.lastPathComponent, CFAbsoluteTimeGetCurrent() - _t0, (unsigned long)_done);
+	_limit = _parts.count;
+	[_session finishTasksAndInvalidate];
+	_session = [self session:YES];
+	if (_buf) [self pump];
+}
+
+- (void)expire {
+	if (self.isHead && !_items) [self fail:@"head not played"];
+}
+
+- (void)item:(BOOL)alive {
+	_items += alive ? 1 : -1;
+	if (_items || !self.isHead) return;
+	for (NSDictionary *h in gHeads.allValues)
+		if ([h[@"name"] isEqual:_dest.lastPathComponent]) return;
+	[self fail:@"touched, not played: stopped"];
 }
 
 - (void)dealloc {
 	free(_p);
+	free(_starts);
 	TTFlacFree(_flac);
+	TTFragFree(_frag);
 }
 
-// Before _buf exists a fetch only asks for the part's size; after, it gets the part, resuming where a failed try stopped.
 - (void)fetch:(NSUInteger)i {
 	NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:_parts[i]];
-	if (!_buf) [r setValue:@"bytes=0-0" forHTTPHeaderField:@"Range"];
+	if (!_buf) _pre[i].length = 0, [r setValue:[NSString stringWithFormat:@"bytes=0-%d", kProbe - 1] forHTTPHeaderField:@"Range"];
 	else if (_p[i].got) [r setValue:[NSString stringWithFormat:@"bytes=%lld-", _p[i].got] forHTTPHeaderField:@"Range"];
 	NSURLSessionDataTask *t = [_session dataTaskWithRequest:r];
 	t.taskDescription = @(i).stringValue;
@@ -287,7 +386,6 @@ typedef struct {
 	if (!_buf) {
 		long long n = TTATotal(resp);
 		if (n > 0) p->size = n;
-		// a 1-byte 206 is let through so HTTP/1.1 keeps the connection
 		return ok(status == 206 ? NSURLSessionResponseAllow : NSURLSessionResponseCancel);
 	}
 	BOOL good = p->got ? status == 206 && TTATotal(resp) == p->size : status == 200 && (resp.expectedContentLength == p->size || resp.expectedContentLength < 0);
@@ -295,8 +393,10 @@ typedef struct {
 }
 
 - (void)URLSession:(NSURLSession *)s dataTask:(NSURLSessionDataTask *)t didReceiveData:(NSData *)data {
-	TTAPart *p = &_p[t.taskDescription.integerValue];
-	if (_dead || !_buf) return;
+	NSUInteger i = t.taskDescription.integerValue;
+	TTAPart *p = &_p[i];
+	if (_dead) return;
+	if (!_buf) return (void)(_pre[i].length + data.length <= kProbe ? [_pre[i] appendData:data] : [t cancel]);
 	if (p->got + (long long)data.length > p->size) return [t cancel];
 	char *base = (char *)_buf.mutableBytes + p->start + p->got;
 	[data enumerateByteRangesUsingBlock:^(const void *bytes, NSRange range, BOOL *stop) { memcpy(base + range.location, bytes, range.length); }];
@@ -310,9 +410,9 @@ typedef struct {
 	if (_dead) return;
 	if (!_buf && p->size) return [self sized];
 	if (_buf && p->got == p->size) {
-		if (_next < _parts.count) [self fetch:_next++];
-		if (++_done == _parts.count) [self finish];
-		return;
+		_flying--;
+		if (++_done == _parts.count) return [self finish];
+		return [self pump];
 	}
 	if (++p->tries < kTries) {
 		TTALog(@"v1 %@: part %lu retry (%@)", _dest.lastPathComponent, (unsigned long)i, e.localizedDescription ?: @"bad response");
@@ -326,15 +426,73 @@ typedef struct {
 	long long total = 0;
 	for (NSUInteger i = 0; i < _parts.count; i++) _p[i].start = total, total += _p[i].size;
 	_buf = [NSMutableData dataWithLength:total];
-	TTALog(@"v1 %@: %lu parts, %.1f MB, streaming after %.1f s", _dest.lastPathComponent, (unsigned long)_parts.count, total / 1e6, CFAbsoluteTimeGetCurrent() - _t0);
-	if (!_flac) _len = total, _ready(_uri), _ready = nil;
-	for (; _next < MIN(kWindow, _parts.count); _next++) [self fetch:_next];
+	for (NSUInteger i = 0; i < _parts.count; i++) {
+		_p[i].got = MIN((long long)_pre[i].length, _p[i].size);
+		if (_p[i].got) memcpy((char *)_buf.mutableBytes + _p[i].start, _pre[i].bytes, (size_t)_p[i].got);
+		if (_p[i].got == _p[i].size) _done++;
+	}
+	_pre = nil;
+	if (!_flac) [self index];
+	TTALog(@"v1 %@: %lu parts, %.1f MB, streaming after %.1f s%@", _dest.lastPathComponent, (unsigned long)_parts.count, total / 1e6, CFAbsoluteTimeGetCurrent() - _t0, _frag ? @" as plain MP4" : @"");
+	if (!_flac) _len = _frag ? TTFragLength(_frag) : total, _ready(_uri), _ready = nil;
+	if (_done == _parts.count) return [self finish];
+	[self pump];
 	[self advance];
 }
 
+- (void)pump {
+	while (_flying < kWindow && _next < _limit) {
+		NSUInteger i = _next++;
+		if (_p[i].got == _p[i].size) continue;
+		_flying++;
+		[self fetch:i];
+	}
+}
+
+- (void)index {
+	NSUInteger n = _parts.count;
+	long long sizes[n], lens[n];
+	const uint8_t *heads[n];
+	_starts = malloc(n * sizeof *_starts);
+	for (NSUInteger i = 0; i < n; i++) sizes[i] = _p[i].size, lens[i] = _p[i].got, heads[i] = (const uint8_t *)_buf.bytes + _p[i].start, _starts[i] = _p[i].start;
+	_frag = TTFragNew((unsigned)n, sizes, heads, lens);
+}
+
+- (long long)availFrom:(long long)x {
+	if (!_frag) return MAX(x, _avail);
+	const TTFragChunk *c = TTFragChunks(_frag);
+	unsigned n = TTFragCount(_frag), k = 0;
+	x = MAX(x, TTFragHeaderLength(_frag));
+	while (k < n && c[k].out + c[k].len <= x) k++;
+	for (; k < n; k++) {
+		long long have = _p[c[k].part].got - c[k].skip;
+		if (c[k].out + have <= x) return x;
+		if (have < c[k].len) return c[k].out + have;
+	}
+	return TTFragLength(_frag);
+}
+
 // ponytail: parts come in order, so a seek past the downloaded part waits for it; fetch from the seek point if that hurts
+static TTAudioStartFn gStart;
+
+static void TTAStart(AVPlayer *p) {
+	if (!(gStart && CMTimeGetSeconds(p.currentItem.currentTime) < 0.05 && gStart(p))) [p playImmediatelyAtRate:1];
+}
+
+- (BOOL)kick:(AVPlayer *)p {
+	if (_head >= MIN(2, _parts.count)) return YES;
+	_kick = p;
+	return NO;
+}
+
 - (void)advance {
 	while (_head < _parts.count && _p[_head].got == _p[_head].size) _head++;
+	AVPlayer *kick = _head >= MIN(2, _parts.count) ? _kick : nil;
+	if (kick) {
+		_kick = nil;
+		TTALog(@"v1 %@: first part in at %.2f s, %@", _dest.lastPathComponent, CFAbsoluteTimeGetCurrent() - _t0, kick.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate ? @"starting" : @"already going");
+		if (kick.timeControlStatus == AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ TTAStart(kick); });
+	}
 	_avail = _head < _parts.count ? _p[_head].start + _p[_head].got : (long long)_buf.length;
 	if (_flac) {
 		long long len = TTFlacFeed(_flac, _buf.bytes, _buf.length, _avail);
@@ -343,29 +501,45 @@ typedef struct {
 		_avail = TTFlacAvail(_flac);
 	}
 	for (AVAssetResourceLoadingRequest *r in [_waiting copy])
-		if (r.isCancelled || (_len && TTAFill(r, _len, _avail, ^(NSRange g) { return [self read:g]; }))) [_waiting removeObject:r];
+		if (r.isCancelled || (_len && TTAFill(r, _len, ^(long long x) { return [self availFrom:x]; }, ^(NSRange g) { return [self read:g]; }))) [_waiting removeObject:r];
+}
+
+- (NSData *)prefix {
+	long long head = _frag ? TTFragHeaderLength(_frag) : 0, part = (_len - head) / MAX(1, (long long)_parts.count - 1);
+	long long n = MIN(_len ? [self availFrom:0] : 0, head + MAX(part, 512 << 10));
+	return n > head ? [self read:NSMakeRange(0, (NSUInteger)n)] : nil;
 }
 
 - (NSData *)read:(NSRange)g {
-	if (!_flac) return [_buf subdataWithRange:g];
+	if (!_flac && !_frag) return [_buf subdataWithRange:g];
 	NSMutableData *d = [NSMutableData dataWithLength:g.length];
-	TTFlacRead(_flac, _buf.bytes, g.location, d.mutableBytes, g.length);
+	if (_frag) TTFragRead(_frag, _buf.bytes, _starts, g.location, d.mutableBytes, g.length);
+	else TTFlacRead(_flac, _buf.bytes, g.location, d.mutableBytes, g.length);
 	return d;
 }
 
 - (void)add:(AVAssetResourceLoadingRequest *)r {
-	if (!_len || !TTAFill(r, _len, _avail, ^(NSRange g) { return [self read:g]; })) [_waiting addObject:r];
+	AVAssetResourceLoadingDataRequest *d = r.dataRequest;
+	if (d && _asks++ < 16)
+		TTALog(@"v1 %@: asked %lld+%ld%@ at %.2f s, have %lld", _dest.lastPathComponent, d.requestedOffset, (long)d.requestedLength, d.requestsAllDataToEndOfResource ? @" to end" : @"",
+		       CFAbsoluteTimeGetCurrent() - _t0, _buf ? [self availFrom:d.requestedOffset] - d.requestedOffset : -1);
+	if (!_len || !TTAFill(r, _len, ^(long long x) { return [self availFrom:x]; }, ^(NSRange g) { return [self read:g]; })) [_waiting addObject:r];
 }
 
-- (void)drop:(AVAssetResourceLoadingRequest *)r { [_waiting removeObject:r]; }
+- (void)drop:(AVAssetResourceLoadingRequest *)r {
+	if (_asks++ < 16) TTALog(@"v1 %@: dropped %lld at %.2f s", _dest.lastPathComponent, r.dataRequest.currentOffset, CFAbsoluteTimeGetCurrent() - _t0);
+	[_waiting removeObject:r];
+}
 
 - (void)finish {
 	[self advance];
 	[gStreams removeObjectForKey:_dest.lastPathComponent];
 	[_session finishTasksAndInvalidate];
-	BOOL saved = _flac ? TTFlacSave(_flac, _buf.bytes, _dest.fileSystemRepresentation) : [_buf writeToURL:_dest atomically:YES];
+	BOOL saved = _flac ? TTFlacSave(_flac, _buf.bytes, _dest.fileSystemRepresentation)
+	             : _frag ? TTFragSave(_frag, _buf.bytes, _starts, _dest.fileSystemRepresentation)
+	                     : [_buf writeToURL:_dest atomically:YES];
 	TTALog(@"v1 %@: %.1f MB in %.1f s%@", _dest.lastPathComponent, _buf.length / 1e6, CFAbsoluteTimeGetCurrent() - _t0, saved ? @"" : @", not cached");
-	TTAPrune(_dest.URLByDeletingLastPathComponent, 6);
+	TTAPrune(_dest.URLByDeletingLastPathComponent);
 }
 
 - (void)fail:(NSString *)why {
@@ -389,7 +563,7 @@ typedef struct {
 	if (s) return [s add:r], YES;
 	NSData *file = name ? [NSData dataWithContentsOfURL:[TTAFolder() URLByAppendingPathComponent:name] options:NSDataReadingMappedIfSafe error:nil] : nil;
 	if (!file) return NO;
-	TTAFill(r, file.length, file.length, ^(NSRange g) { return [file subdataWithRange:g]; });
+	TTAFill(r, file.length, ^(long long x) { return (long long)file.length; }, ^(NSRange g) { return [file subdataWithRange:g]; });
 	return YES;
 }
 
@@ -403,6 +577,15 @@ NSURL *TTAudioFile(NSURL *url) {
 	if (![url.scheme isEqualToString:kScheme]) return url;
 	NSURL *file = [TTAFolder() URLByAppendingPathComponent:url.lastPathComponent];
 	return [NSFileManager.defaultManager fileExistsAtPath:file.path] ? file : nil;
+}
+
+NSURL *TTAudioHead(NSURL *url) {
+	NSURL *file = TTAudioFile(url);
+	if (file || ![url.scheme isEqualToString:kScheme]) return file;
+	__block NSData *d;
+	dispatch_sync(TTAQueue(), ^{ d = [(TTAStream *)gStreams[url.lastPathComponent] prefix]; });
+	NSURL *tmp = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@"head-" stringByAppendingString:url.lastPathComponent]]];
+	return d && [d writeToURL:tmp atomically:YES] ? tmp : nil;
 }
 
 static id (*orig_assetInit)(AVURLAsset *, SEL, NSURL *, NSDictionary *);
@@ -423,6 +606,192 @@ static id hook_assetInit(AVURLAsset *self, SEL _cmd, NSURL *url, NSDictionary *o
 	return asset;
 }
 
+#pragma mark - Heads
+
+static NSURLSessionDataTask *TTAInfoTask(NSString *track, NSString *want, NSString *token, BOOL wifi, void (^done)(NSArray<NSURL *> *parts, NSDictionary *info, NSString *name, NSString *why)) {
+	NSString *url = [NSString stringWithFormat:@"https://api.tidal.com/v1/tracks/%@/playbackinfo?audioquality=%@&playbackmode=STREAM&assetpresentation=FULL", track, want];
+	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
+	[req setValue:[@"Bearer " stringByAppendingString:token] forHTTPHeaderField:@"Authorization"];
+	req.allowsExpensiveNetworkAccess = req.allowsConstrainedNetworkAccess = !wifi;
+	return [TTASession() dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+		NSInteger status = TTAAs(r, NSHTTPURLResponse.class) ? ((NSHTTPURLResponse *)r).statusCode : 0;
+		NSDictionary *info = TTAAs(status == 200 && d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil, NSDictionary.class);
+		NSString *b64 = TTAAs(info[@"manifest"], NSString.class), *quality = TTAAs(info[@"audioQuality"], NSString.class), *mime = TTAAs(info[@"manifestMimeType"], NSString.class);
+		NSData *raw = b64 ? [[NSData alloc] initWithBase64EncodedString:b64 options:0] : nil;
+		NSArray<NSURL *> *parts = !raw ? nil : [mime isEqualToString:@"application/dash+xml"] ? TTAParts(raw) : [mime isEqualToString:@"application/vnd.tidal.bts"] ? TTABTS(raw) : nil;
+		if (!parts || !quality) return done(nil, nil, nil, [NSString stringWithFormat:@"%ld %@ %@ %@", (long)status, quality, mime, e.localizedDescription ?: @""]);
+		NSString *ext = parts.count > 1 ? @"m4a" : parts[0].pathExtension.length ? parts[0].pathExtension : @"mp4";
+		NSString *name = [NSString stringWithFormat:@"%@-%@.%@", track, quality, ext];
+		NSMutableDictionary *keep = [info mutableCopy];
+		[keep removeObjectForKey:@"manifest"];
+		[[NSJSONSerialization dataWithJSONObject:@{ @"name": name, @"info": keep } options:0 error:nil] writeToURL:TTANote(track, want) atomically:YES];
+		done(parts, info, name, nil);
+	}];
+}
+
+static NSDictionary *TTATakeHead(NSString *key) {
+	NSDictionary *h = gHeads[key];
+	if (!h[@"name"]) return nil;
+	if (CFAbsoluteTimeGetCurrent() - [h[@"at"] doubleValue] < kHeadTTL) return h;
+	[gHeads removeObjectForKey:key];
+	[(TTAStream *)gStreams[h[@"name"]] expire];
+	return nil;
+}
+
+static void TTAEvict(void) {
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	NSArray<NSString *> *keys = [gHeads keysSortedByValueUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) { return [b[@"seen"] ?: b[@"at"] compare:a[@"seen"] ?: a[@"at"]]; }];
+	[keys enumerateObjectsUsingBlock:^(NSString *k, NSUInteger i, BOOL *stop) {
+		NSDictionary *h = gHeads[k];
+		if (i < kHeadMax && now - [h[@"at"] doubleValue] < kHeadTTL) return;
+		[gHeads removeObjectForKey:k];
+		if (h[@"name"]) [(TTAStream *)gStreams[h[@"name"]] expire];
+	}];
+}
+
+static void TTAPrefetch(NSArray<NSString *> *tracks, NSUInteger limit) {
+	NSString *want = [NSUserDefaults.standardUserDefaults stringForKey:kWant];
+	if (!want || atomic_load(&gHeadTracks) <= 0) return;
+	tracks = [tracks subarrayWithRange:NSMakeRange(0, MIN(limit, tracks.count))];
+	TTV1Token(^(NSString *token) {
+		if (!token) return;
+		dispatch_async(TTAQueue(), ^{
+			NSNumber *now = @(CFAbsoluteTimeGetCurrent());
+			NSUInteger fresh = 0;
+			for (NSString *track in tracks) {
+				NSString *key = [NSString stringWithFormat:@"%@-%@", track, want];
+				if (gHeads[key]) {
+					NSMutableDictionary *h = [gHeads[key] mutableCopy];
+					h[@"seen"] = now;
+					gHeads[key] = h;
+					continue;
+				}
+				if (TTACached(track, want)) continue;
+				fresh++;
+				gHeads[key] = @{ @"at": now, @"seen": now };
+				[TTAInfoTask(track, want, token, YES, ^(NSArray<NSURL *> *parts, NSDictionary *info, NSString *name, NSString *why) {
+					dispatch_async(TTAQueue(), ^{
+						if (!parts) return (void)[gHeads removeObjectForKey:key];
+						gHeads[key] = @{ @"name": name, @"info": info, @"parts": parts, @"at": @(CFAbsoluteTimeGetCurrent()), @"seen": now };
+						[TTAStream head:parts dest:[TTAFolder() URLByAppendingPathComponent:name]];
+						TTAEvict();
+					});
+				}) resume];
+			}
+			if (fresh) TTALog(@"head: fetching %lu of %lu", (unsigned long)fresh, (unsigned long)tracks.count);
+			TTAEvict();
+		});
+	});
+}
+
+static BOOL TTAList(NSURLRequest *r) {
+	NSString *path = r.URL.path;
+	BOOL list = NO;
+	for (NSString *end in @[ @"/items", @"/relationships/tracks", @"/toptracks", @"/pages/album", @"/pages/playlist", @"/pages/mix" ]) list = list || [path hasSuffix:end];
+	return list && [r.HTTPMethod isEqualToString:@"GET"] && [r.URL.host hasSuffix:@"tidal.com"] && ![path containsString:@"/searchResults/"] && ![path containsString:@"/recommendations/"];
+}
+
+static BOOL TTASearch(NSURLRequest *r) {
+	return [r.HTTPMethod isEqualToString:@"GET"] && [r.URL.host hasSuffix:@"tidal.com"] && [r.URL.path hasSuffix:@"/v2/search"] && ![r.URL.query containsString:@"types="];
+}
+
+static BOOL TTAFirstPage(NSString *path) {
+	static NSMutableDictionary<NSString *, NSNumber *> *seen;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ seen = [NSMutableDictionary dictionary]; });
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	@synchronized (seen) {
+		NSNumber *last = seen[path];
+		seen[path] = @(now);
+		return !last || now - last.doubleValue > 30;
+	}
+}
+
+static void TTATracks(id node, NSMutableOrderedSet<NSString *> *out, NSMutableDictionary<NSString *, NSString *> *titles) {
+	if ([node isKindOfClass:NSArray.class]) {
+		for (id x in node) TTATracks(x, out, titles);
+		return;
+	}
+	NSDictionary *d = TTAAs(node, NSDictionary.class);
+	if (!d) return;
+	NSDictionary *t = [d[@"type"] isEqual:@"track"] ? TTAAs(d[@"item"], NSDictionary.class) : d;
+	NSString *tid = TTAAs(t[@"id"], NSString.class) ?: [TTAAs(t[@"id"], NSNumber.class) stringValue];
+	if (tid.longLongValue > 0 && (t != d || [d[@"type"] isEqual:@"tracks"] || (d[@"isrc"] && d[@"title"]))) {
+		[out addObject:tid];
+		NSString *title = TTAAs(t[@"title"], NSString.class) ?: TTAAs(TTAAs(t[@"attributes"], NSDictionary.class)[@"title"], NSString.class);
+		if (title.length) titles[tid] = title;
+	}
+	for (NSString *k in @[ @"data", @"rows", @"modules", @"pagedList", @"items", @"item", @"included" ]) TTATracks(d[k], out, titles);
+}
+
+#pragma mark - On screen
+
+static NSMutableDictionary<NSString *, NSMutableOrderedSet<NSString *> *> *gTitles;
+
+static void TTAMatch(NSString *text, NSMutableOrderedSet<NSString *> *out) {
+	NSOrderedSet *ids = gTitles[text];
+	NSRange cut = [text rangeOfString:@" ("];
+	if (!ids && cut.location != NSNotFound) ids = gTitles[[text substringToIndex:cut.location]];
+	if (ids) [out unionOrderedSet:ids];
+}
+
+static void TTAVisible(UIView *v, CGRect screen, NSMutableOrderedSet<NSString *> *out, BOOL inCell) {
+	if (v.hidden || v.alpha < 0.01) return;
+	BOOL label = [v isKindOfClass:UILabel.class], cell = [v isKindOfClass:UICollectionViewCell.class] || [v isKindOfClass:UITableViewCell.class];
+	if ((label || cell) && !CGRectIntersectsRect([v convertRect:v.bounds toView:nil], screen)) return;
+	if (label) return inCell ? TTAMatch(((UILabel *)v).text ?: @"", out) : (void)0;
+	if (cell) TTAMatch([v.accessibilityLabel componentsSeparatedByString:@", "].firstObject ?: @"", out);
+	for (UIView *s in v.subviews) TTAVisible(s, screen, out, inCell || cell);
+}
+
+static NSUInteger TTAScan(UIView *root) {
+	NSMutableOrderedSet<NSString *> *ids = [NSMutableOrderedSet orderedSet];
+	if (root.window) TTAVisible(root, CGRectIntersection(root.window.bounds, [root convertRect:root.bounds toView:nil]), ids, NO);
+	else
+		for (UIScene *scene in UIApplication.sharedApplication.connectedScenes)
+			if ([scene isKindOfClass:UIWindowScene.class])
+				for (UIWindow *w in ((UIWindowScene *)scene).windows) TTAVisible(w, w.bounds, ids, NO);
+	if (ids.count) TTAPrefetch(ids.array, kHeadScreen);
+	return ids.count;
+}
+
+static void TTATitles(NSDictionary<NSString *, NSString *> *titles, NSArray<NSString *> *first, BOOL search) {
+	if (!gTitles || gTitles.count > 5000) gTitles = [NSMutableDictionary dictionary];
+	[titles enumerateKeysAndObjectsUsingBlock:^(NSString *tid, NSString *title, BOOL *stop) {
+		if (!gTitles[title]) gTitles[title] = [NSMutableOrderedSet orderedSet];
+		[gTitles[title] addObject:tid];
+	}];
+	if (!first) return;
+	static NSUInteger typed;
+	NSUInteger mine = search ? ++typed : 0;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (search ? 2 : 1) * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+		if (search && mine != typed) return;
+		NSUInteger n = TTAScan(nil);
+		TTALog(@"head: %lu on screen", (unsigned long)n);
+		if (!n) TTAPrefetch(first, (NSUInteger)atomic_load(&gHeadTracks));
+	});
+}
+
+static __weak UIScrollView *gScrolled;
+static CFTimeInterval gScrollAt;
+static BOOL gSettling;
+
+static void TTASettle(void) {
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+		if (CFAbsoluteTimeGetCurrent() - gScrollAt < 0.3) return TTASettle();
+		gSettling = NO;
+		if (gScrolled) TTAScan(gScrolled);
+	});
+}
+
+static void (*orig_setOffset)(UIScrollView *, SEL, CGPoint);
+static void hook_setOffset(UIScrollView *self, SEL _cmd, CGPoint p) {
+	orig_setOffset(self, _cmd, p);
+	if (!gTitles.count || !([self isKindOfClass:UICollectionView.class] || [self isKindOfClass:UITableView.class])) return;
+	gScrolled = self, gScrollAt = CFAbsoluteTimeGetCurrent();
+	if (!gSettling) gSettling = YES, TTASettle();
+}
+
 #pragma mark - Interception
 
 @interface TTAProtocol : NSURLProtocol
@@ -435,7 +804,9 @@ static id hook_assetInit(AVURLAsset *self, SEL _cmd, NSURL *url, NSDictionary *o
 	NSArray *_modes;
 }
 
-+ (BOOL)canInitWithRequest:(NSURLRequest *)r { return ![NSURLProtocol propertyForKey:kHandled inRequest:r] && TTAManifest(r); }
++ (BOOL)canInitWithRequest:(NSURLRequest *)r {
+	return ![NSURLProtocol propertyForKey:kHandled inRequest:r] && (TTAManifest(r) || (atomic_load(&gHeadTracks) > 0 && (TTAList(r) || TTASearch(r))));
+}
 + (NSURLRequest *)canonicalRequestForRequest:(NSURLRequest *)r { return r; }
 
 - (void)startLoading {
@@ -446,6 +817,7 @@ static id hook_assetInit(AVURLAsset *self, SEL _cmd, NSURL *url, NSDictionary *o
 
 	NSMutableURLRequest *req = [self.request mutableCopy];
 	[NSURLProtocol setProperty:@YES forKey:kHandled inRequest:req];
+	if (!TTAManifest(req)) return [self list:req];
 	NSString *track = TTAPlaybackTrack(req);
 	if (track && TTAWantsV1()) return [self v1:track original:req];
 	[self send:req];
@@ -475,6 +847,33 @@ static id hook_assetInit(AVURLAsset *self, SEL _cmd, NSURL *url, NSDictionary *o
 	}]];
 }
 
+- (void)list:(NSMutableURLRequest *)req {
+	// our session keeps no cache, so a 304 would reach the app with an empty body
+	[req setValue:nil forHTTPHeaderField:@"If-None-Match"];
+	[req setValue:nil forHTTPHeaderField:@"If-Modified-Since"];
+	[self run:[TTASession() dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+		[self reply:d response:r error:e];
+		if (!d || ((NSHTTPURLResponse *)TTAAs(r, NSHTTPURLResponse.class)).statusCode != 200) return;
+		NSMutableOrderedSet<NSString *> *ids = [NSMutableOrderedSet orderedSet];
+		NSMutableDictionary<NSString *, NSString *> *titles = [NSMutableDictionary dictionary];
+		id doc = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+		BOOL search = TTASearch(req);
+		if (search) {
+			NSDictionary *res = TTAAs(doc, NSDictionary.class);
+			NSMutableArray *found = [NSMutableArray array];
+			for (NSDictionary *hit in TTAAs(res[@"topHits"], NSArray.class))
+				if ([TTAAs(hit, NSDictionary.class)[@"type"] isEqual:@"TRACKS"] && hit[@"value"]) [found addObject:hit[@"value"]];
+			[found addObject:TTAAs(TTAAs(res[@"tracks"], NSDictionary.class)[@"items"], NSArray.class) ?: @[]];
+			doc = found;
+		}
+		TTATracks(doc, ids, titles);
+		if (!ids.count) return TTALog(@"head: no songs in %@ (%lu bytes)", req.URL.path, (unsigned long)d.length);
+		BOOL first = search || TTAFirstPage(req.URL.path);
+		TTALog(@"head: %lu songs, %lu titles in %@", (unsigned long)ids.count, (unsigned long)titles.count, req.URL.path);
+		dispatch_async(dispatch_get_main_queue(), ^{ TTATitles(titles, first ? ids.array : nil, search); });
+	}]];
+}
+
 - (void)play:(NSString *)track parts:(NSArray<NSURL *> *)parts info:(NSDictionary *)info name:(NSString *)name remux:(BOOL)remux original:(NSURLRequest *)orig fallback:(dispatch_block_t)fallback {
 	NSURL *dest = [TTAFolder() URLByAppendingPathComponent:name];
 	void (^answer)(NSURL *) = ^(NSURL *uri) {
@@ -486,6 +885,7 @@ static id hook_assetInit(AVURLAsset *self, SEL _cmd, NSURL *url, NSDictionary *o
 		[NSFileManager.defaultManager setAttributes:@{ NSFileModificationDate: NSDate.date } ofItemAtPath:dest.path error:nil];
 		return answer(dest);
 	}
+	if (!parts.count) return fallback();
 	[TTAStream open:parts dest:dest remux:remux ready:^(NSURL *uri) {
 		if (uri) return answer(uri);
 		TTALog(@"stream failed for %@, using TIDAL's answer", name);
@@ -494,29 +894,30 @@ static id hook_assetInit(AVURLAsset *self, SEL _cmd, NSURL *url, NSDictionary *o
 }
 
 - (void)v1:(NSString *)track original:(NSURLRequest *)orig {
+	NSString *want = TTAQuality(orig.URL);
+	if (![want isEqualToString:[NSUserDefaults.standardUserDefaults stringForKey:kWant]]) [NSUserDefaults.standardUserDefaults setObject:want forKey:kWant];
+	dispatch_block_t tidal = ^{ [self send:orig]; };
+	NSDictionary *hit = TTACached(track, want);
+	if (hit) {
+		TTALog(@"%@: from cache %@", track, hit[@"name"]);
+		return [self play:track parts:@[] info:hit[@"info"] name:hit[@"name"] remux:NO original:orig fallback:tidal];
+	}
+	__block NSDictionary *head;
+	dispatch_sync(TTAQueue(), ^{ head = TTATakeHead([NSString stringWithFormat:@"%@-%@", track, want]); });
+	if (head) return [self play:track parts:head[@"parts"] info:head[@"info"] name:head[@"name"] remux:NO original:orig fallback:tidal];
 	TTV1Token(^(NSString *t) {
 		if (!t) {
 			TTALog(@"%@: no Secondary Login, playing TIDAL's stream", track);
-			return [self send:orig];
+			return tidal();
 		}
-		NSString *url = [NSString stringWithFormat:@"https://api.tidal.com/v1/tracks/%@/playbackinfo?audioquality=%@&playbackmode=STREAM&assetpresentation=FULL", track,
-		                                           TTAQuality(orig.URL)];
-		NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url]];
-		[req setValue:[@"Bearer " stringByAppendingString:t] forHTTPHeaderField:@"Authorization"];
 		if (self.stopped) return;
-		[self run:[TTASession() dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
-			NSInteger status = TTAAs(r, NSHTTPURLResponse.class) ? ((NSHTTPURLResponse *)r).statusCode : 0;
-			NSDictionary *info = TTAAs(status == 200 && d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil, NSDictionary.class);
-			NSString *b64 = TTAAs(info[@"manifest"], NSString.class), *quality = TTAAs(info[@"audioQuality"], NSString.class), *mime = TTAAs(info[@"manifestMimeType"], NSString.class);
-			NSData *raw = b64 ? [[NSData alloc] initWithBase64EncodedString:b64 options:0] : nil;
-			NSArray<NSURL *> *parts = !raw ? nil : [mime isEqualToString:@"application/dash+xml"] ? TTAParts(raw) : [mime isEqualToString:@"application/vnd.tidal.bts"] ? TTABTS(raw) : nil;
-			if (!parts || !quality) {
-				TTALog(@"v1 failed for %@ (%ld %@ %@ %@), using TIDAL's stream", track, (long)status, quality, mime, e.localizedDescription ?: @"");
-				return [self send:orig];
+		[self run:TTAInfoTask(track, want, t, NO, ^(NSArray<NSURL *> *parts, NSDictionary *info, NSString *name, NSString *why) {
+			if (!parts) {
+				TTALog(@"v1 failed for %@ (%@), using TIDAL's stream", track, why);
+				return tidal();
 			}
-			NSString *ext = parts.count > 1 ? @"m4a" : parts[0].pathExtension.length ? parts[0].pathExtension : @"mp4";
-			[self play:track parts:parts info:info name:[NSString stringWithFormat:@"%@-%@.%@", track, quality, ext] remux:NO original:orig fallback:^{ [self send:orig]; }];
-		}]];
+			[self play:track parts:parts info:info name:name remux:NO original:orig fallback:tidal];
+		})];
 	});
 }
 
@@ -564,6 +965,7 @@ typedef struct {
 } TTATap;
 
 static _Atomic int gReplays;
+static _Atomic double gPrepFrom, gPrepTo;
 
 typedef struct {
 	double host, time;
@@ -615,6 +1017,7 @@ static void TTATapFinalize(MTAudioProcessingTapRef tap) {
 
 static void TTATapPrepare(MTAudioProcessingTapRef tap, CMItemCount max, const AudioStreamBasicDescription *f) {
 	TTATap *t = MTAudioProcessingTapGetStorage(tap);
+	atomic_store(&gPrepFrom, TTANow());
 	t->ch = f->mChannelsPerFrame;
 	t->rate = f->mSampleRate, t->len = 0, t->holding = false;
 	t->ok = (f->mFormatFlags & kAudioFormatFlagIsFloat) && f->mBitsPerChannel == 32 && t->ch && t->ch <= kMaxChannels && t->rate > 0;
@@ -622,6 +1025,7 @@ static void TTATapPrepare(MTAudioProcessingTapRef tap, CMItemCount max, const Au
 	t->cap = (size_t)MAX(2 * max, 8192);
 	for (unsigned c = 0; c < t->ch; c++) t->done[c] = calloc(t->cap, sizeof(float));
 	for (unsigned i = 0; i < gCount; i++) t->ctx[i] = gStages[i].prepare((__bridge NSString *)t->uri, f->mSampleRate, t->ch, (unsigned)max);
+	atomic_store(&gPrepTo, TTANow());
 }
 
 static void TTATapProcess(MTAudioProcessingTapRef tap, CMItemCount n, MTAudioProcessingTapFlags flags, AudioBufferList *bufs, CMItemCount *outN, MTAudioProcessingTapFlags *outFlags) {
@@ -631,6 +1035,7 @@ static void TTATapProcess(MTAudioProcessingTapRef tap, CMItemCount n, MTAudioPro
 	if (!t->ok) return;
 	double time = CMTIME_IS_NUMERIC(range.start) ? CMTimeGetSeconds(range.start) : NAN;
 	long long s = isfinite(time) ? llround(time * t->rate) : t->head, frames = *outN, skip = 0;
+	if (t->len && llabs(s - t->head) <= 2) s = t->head;
 	BOOL start = (*outFlags & kMTAudioProcessingTapFlag_StartOfStream) != 0;
 	if (!start && t->len && (s < t->head - (long long)t->len || s > t->head + llround(0.05 * t->rate))) start = YES;
 	// A paused AVPlayer keeps re-rendering its last chunk: replay what the stages made of it instead of a reset (silent Karaoke delay on resume).
@@ -687,7 +1092,7 @@ void TTAudioChainFree(void *chain) {
 
 static AVAudioMix *TTAMix(AVPlayerItem *item, AVAudioMix *mix) {
 	NSString *uri = objc_getAssociatedObject(item, &kURIKey);
-	AVAssetTrack *track = objc_getAssociatedObject(item, &kTrackKey);
+	NSNumber *track = objc_getAssociatedObject(item, &kTrackKey);
 	if (!uri || !track) return mix;
 	// TIDAL's crossfade sets a new volume ramp mix on every queue change; a new tap there rebuilds the audio chain and drops 1-2 s
 	id tap = objc_getAssociatedObject(item, &kTapKey);
@@ -698,8 +1103,8 @@ static AVAudioMix *TTAMix(AVPlayerItem *item, AVAudioMix *mix) {
 		tap = CFBridgingRelease(t);
 		objc_setAssociatedObject(item, &kTapKey, tap, OBJC_ASSOCIATION_RETAIN);
 	}
-	AVMutableAudioMixInputParameters *p = [mix.inputParameters.firstObject mutableCopy] ?: [AVMutableAudioMixInputParameters audioMixInputParametersWithTrack:track];
-	p.trackID = track.trackID;
+	AVMutableAudioMixInputParameters *p = [mix.inputParameters.firstObject mutableCopy] ?: [AVMutableAudioMixInputParameters audioMixInputParameters];
+	p.trackID = track.intValue;
 	p.audioTapProcessor = (__bridge MTAudioProcessingTapRef)tap;
 	AVMutableAudioMix *out = [AVMutableAudioMix audioMix];
 	out.inputParameters = @[ p ];
@@ -717,11 +1122,12 @@ static void TTAAttach(AVPlayerItem *item) {
 		AVAssetTrack *track = tracks.firstObject;
 		dispatch_async(dispatch_get_main_queue(), ^{
 			AVPlayerItem *it = weak;
-			if (!it) return;
-			if (!track) return TTALog(@"tap: no audio track (%@)", e.localizedDescription);
-			objc_setAssociatedObject(it, &kTrackKey, track, OBJC_ASSOCIATION_RETAIN);
+			if (!it) return TTALog(@"tap: item gone before its tracks loaded (%@ %ld)", e.domain, (long)e.code);
+			if (!track) return TTALog(@"tap: no audio track (%@ %ld, %@), item %ld %@", e.domain, (long)e.code, e.userInfo[NSUnderlyingErrorKey], (long)it.status, it.error);
+			if (track.trackID == [objc_getAssociatedObject(it, &kTrackKey) intValue]) return;
+			objc_setAssociatedObject(it, &kTrackKey, @(track.trackID), OBJC_ASSOCIATION_RETAIN);
 			it.audioMix = it.audioMix;
-			TTALog(@"tap: attached to track %d", track.trackID);
+			TTALog(@"tap: moved to track %d", track.trackID);
 		});
 	}];
 }
@@ -793,7 +1199,9 @@ static void TTAWatchResume(AVPlayer *player, CMTimebaseRef tb) {
 	double t0 = TTANow(), pos = CMTimeGetSeconds(CMTimebaseGetTime(tb));
 	unsigned d0 = atomic_load(&gDiagN);
 	CFRetain(tb);
-	__block double runAt = NAN, soundAt = NAN;
+	__block double runAt = NAN, soundAt = NAN, readyAt = NAN, playAt = NAN;
+	__block NSString *why;
+	__weak AVPlayer *weak = player;
 	__block dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0));
 	dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 2 * NSEC_PER_MSEC, NSEC_PER_MSEC);
 	dispatch_source_set_event_handler(timer, ^{
@@ -802,10 +1210,16 @@ static void TTAWatchResume(AVPlayer *player, CMTimebaseRef tb) {
 		CMTime ta, ha;
 		if (isnan(runAt) && !CMSyncGetRelativeRateAndAnchorTime(tb, CMClockGetHostTimeClock(), &rate, &ta, &ha) && rate > 0)
 			runAt = now, soundAt = CMTimeGetSeconds(ha) + (pos - CMTimeGetSeconds(ta)) / rate;
+		AVPlayer *p = weak;
+		if (isnan(readyAt) && p.currentItem.status == AVPlayerItemStatusReadyToPlay) readyAt = now;
+		if (isnan(playAt) && p.timeControlStatus == AVPlayerTimeControlStatusPlaying) playAt = now;
+		if (!why) why = p.reasonForWaitingToPlay;
 		if (now - t0 < 1.5) return;
 		dispatch_source_cancel(timer);
 		timer = nil;
 		TTALog(@"resume at %.3f: clock runs +%.0f ms, sound from +%.0f ms", pos, (runAt - t0) * 1000, (soundAt - t0) * 1000);
+		TTALog(@"start: item ready %+.0f, playing %+.0f (waited for %@), tap prepared %+.0f..%+.0f ms", (readyAt - t0) * 1000, (playAt - t0) * 1000, why ?: @"nothing",
+		       (atomic_load(&gPrepFrom) - t0) * 1000, (atomic_load(&gPrepTo) - t0) * 1000);
 		unsigned d1 = atomic_load(&gDiagN), from = d1 - d0 > 500 ? d1 - 500 : (d0 > 14 ? d0 - 14 : 0);
 		NSMutableString *taps = [NSMutableString string];
 		for (unsigned i = from; i < d1; i++) {
@@ -838,15 +1252,46 @@ static void hook_pause(AVPlayer *self, SEL _cmd) {
 
 // TIDAL's UI reads the format only when the item turns ready. play() comes right after the SDK takes the asset and runs on the SDK's serial queue,
 // so a group sent from here is handled before the ready callback.
+static void TTAClaim(AVPlayerItem *item) {
+	NSString *name = [objc_getAssociatedObject(item, &kURIKey) lastPathComponent];
+	if (name) dispatch_async(TTAQueue(), ^{ [(TTAStream *)gStreams[name] claim]; });
+}
+
+@interface TTAItemRef : NSObject
+@property (copy) NSString *name;
+@end
+
+@implementation TTAItemRef
+- (void)dealloc {
+	NSString *name = _name;
+	dispatch_async(TTAQueue(), ^{ [(TTAStream *)gStreams[name] item:NO]; });
+}
+@end
+
 static void (*orig_play)(AVPlayer *, SEL);
 static void hook_play(AVPlayer *self, SEL _cmd) {
 	AVPlayerItem *item = self.currentItem;
+	TTAClaim(item);
 	TTAPaused(self, false);
 	if (item && (objc_getAssociatedObject(item, &kURIKey) || objc_getAssociatedObject(item, &kMetaKey))) TTADeliver(item, YES);
 	int replays = atomic_exchange(&gReplays, 0);
 	if (replays) TTALog(@"tap: %d chunks replayed while paused", replays);
-	if (item.timebase && self.rate == 0 && objc_getAssociatedObject(item, &kURIKey)) TTAWatchResume(self, item.timebase);
-	orig_play(self, _cmd);
+	BOOL v1 = objc_getAssociatedObject(item, &kURIKey) != nil;
+	if (item.timebase && self.rate == 0 && v1) TTAWatchResume(self, item.timebase);
+	static __thread BOOL inside;
+	if (!v1 || inside) return orig_play(self, _cmd);
+	if (self.rate > 0 && self.timeControlStatus == AVPlayerTimeControlStatusPlaying) return;
+	if (self.rate > 0 || CMTimeGetSeconds(item.currentTime) >= 0.05) return orig_play(self, _cmd);
+	NSString *name = [objc_getAssociatedObject(item, &kURIKey) lastPathComponent];
+	__block BOOL now = YES;
+	dispatch_sync(TTAQueue(), ^{
+		TTAStream *s = gStreams[name];
+		if (s) now = [s kick:self];
+	});
+	if (!now) return orig_play(self, _cmd);
+	inside = YES;
+	TTAStart(self);
+	inside = NO;
 }
 
 @interface TTACurrent : NSObject
@@ -855,7 +1300,9 @@ static void hook_play(AVPlayer *self, SEL _cmd) {
 @implementation TTACurrent
 - (void)observeValueForKeyPath:(NSString *)path ofObject:(AVQueuePlayer *)player change:(NSDictionary *)change context:(void *)ctx {
 	AVPlayerItem *item = TTAAs(change[NSKeyValueChangeNewKey], AVPlayerItem.class);
-	if (item) TTADeliverSoon(item);
+	if (!item) return;
+	if (player.rate) TTAClaim(item);
+	TTADeliverSoon(item);
 }
 @end
 
@@ -878,8 +1325,14 @@ static void hook_insert(AVQueuePlayer *self, SEL _cmd, AVPlayerItem *item, AVPla
 	}
 	NSDictionary *local = !v1 && url.isFileURL ? TTAFileMeta(url) : nil;
 	if (local) objc_setAssociatedObject(item, &kMetaKey, local, OBJC_ASSOCIATION_COPY);
-	if (v1) {
+	if (v1 && !objc_getAssociatedObject(item, &kURIKey)) {
 		objc_setAssociatedObject(item, &kURIKey, uri, OBJC_ASSOCIATION_COPY);
+		TTAItemRef *ref = [TTAItemRef new];
+		ref.name = url.lastPathComponent;
+		objc_setAssociatedObject(item, &kRefKey, ref, OBJC_ASSOCIATION_RETAIN);
+		dispatch_async(TTAQueue(), ^{ [(TTAStream *)gStreams[ref.name] item:YES]; });
+		objc_setAssociatedObject(item, &kTrackKey, @1, OBJC_ASSOCIATION_RETAIN);
+		item.audioMix = item.audioMix;
 		TTAAttach(item);
 	}
 	if (v1 || local) {
@@ -922,6 +1375,7 @@ static void TTASetup(void) {
 		TTASwap(AVPlayerItem.class, @selector(addMediaDataCollector:), (IMP)hook_addCollector, &orig_addCollector);
 		TTASwap(AVPlayerItem.class, @selector(setAudioMix:), (IMP)hook_setAudioMix, &orig_setAudioMix);
 		TTASwap(AVURLAsset.class, @selector(initWithURL:options:), (IMP)hook_assetInit, &orig_assetInit);
+		TTASwap(UIScrollView.class, @selector(setContentOffset:), (IMP)hook_setOffset, &orig_setOffset);
 		TTALog(@"ready");
 	});
 }
@@ -931,6 +1385,14 @@ void TTAudioAdd(const TTAudioStage *stage) {
 	gStages[gCount++] = *stage;
 	TTASetup();
 }
+
+void TTAudioSetCache(long long bytes, int headTracks) {
+	atomic_store(&gCacheBytes, bytes);
+	atomic_store(&gHeadTracks, headTracks);
+	dispatch_async(TTAQueue(), ^{ TTAPrune(TTAFolder()); });
+}
+
+void TTAudioSetStart(TTAudioStartFn start) { gStart = start; }
 
 void TTAudioSetSource(TTAudioSourceFn source) {
 	gSource = source;

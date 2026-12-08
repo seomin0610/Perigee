@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <WebKit/WebKit.h>
+#import <AuthenticationServices/AuthenticationServices.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <Security/Security.h>
 #import <objc/runtime.h>
@@ -56,8 +57,10 @@ static NSArray<NSArray *> *TTTweaks(void) {
 		   @"Turns the vocals down", @"보컬을 줄여 MR처럼", @NO, @"kr." ],
 		@[ @"TidalHeadphoneEQ", @"Headphone EQ", @"헤드폰 보정", @"HESettings", @"headphones", @YES,
 		   @"AutoEq curve for your headphone model", @"헤드폰 모델별 AutoEq 보정", @NO, @"he." ],
-		@[ @"TidalQuickSeek", @"Instant Seek", @"즉시 넘기기", @"", @"forward.end", @YES,
-		   @"Lyric taps and the seek bar play right away", @"가사 탭과 재생바로 넘기면 바로 재생", @YES, @"qs." ],
+		@[ @"TidalQuickSeek", @"Instant Seek", @"즉시 넘기기", @"QSSettings", @"forward.end", @YES,
+		   @"Songs, lyric taps and the seek bar play right away", @"곡 시작, 가사 탭, 재생바 넘기기가 바로 재생", @YES, @"qs." ],
+		@[ @"TidalCache", @"Song Cache", @"곡 캐시", @"CASettings", @"internaldrive", @YES,
+		   @"Songs you've played start right away", @"들었던 곡은 바로 재생", @YES, @"ca." ],
 		@[ @"TidalMonochrome", @"Unavailable Songs", @"재생 불가 곡", @"MCSettings", @"lock.open", @YES,
 		   @"Plays songs TIDAL won't stream from Monochrome or YouTube Music", @"TIDAL이 막은 곡을 Monochrome이나 YouTube Music에서 재생", @YES, @"mc." ],
 		@[ @"TidalSideloadFix", @"Sideload Fix", @"사이드로드 수정", @"", @"key", @NO, // login breaks without it
@@ -328,6 +331,7 @@ static void TTShowChanges(void) {
 
 static NSString *const kV1Scope = @"r_usr w_usr w_sub";
 static NSString *const kV1Redirect = @"https://tidal.com/android/login/auth";
+static NSString *const kV1AppRedirect = @"tidal://login/auth";
 
 static NSString *TTV1Client(BOOL secret) {
 	NSString *a = secret ? @"ZUdWMVVHMVpOMjVpY0ZvNVNVbGlURUZqVVQ=" : @"TmtKRVUxSmtjRXM=";
@@ -423,58 +427,89 @@ static void TTV1Done(UIViewController *vc, NSString *title, NSString *message) {
 	});
 }
 
-@interface TTV1LoginPage : UIViewController <WKNavigationDelegate>
+@interface TTV1LoginPage : UIViewController <WKNavigationDelegate, ASWebAuthenticationPresentationContextProviding>
 @end
 
 @implementation TTV1LoginPage {
 	NSString *_verifier, *_key;
+	ASWebAuthenticationSession *_session;
 	BOOL _done;
+}
+
+- (NSURL *)authorizeURL:(NSString *)redirect mode:(NSString *)mode {
+	uint8_t hash[CC_SHA256_DIGEST_LENGTH];
+	NSData *v = [_verifier dataUsingEncoding:NSUTF8StringEncoding];
+	CC_SHA256(v.bytes, (CC_LONG)v.length, hash);
+	NSURLComponents *c = [NSURLComponents componentsWithString:@"https://login.tidal.com/authorize"];
+	c.queryItems = @[
+		[NSURLQueryItem queryItemWithName:@"response_type" value:@"code"],
+		[NSURLQueryItem queryItemWithName:@"redirect_uri" value:redirect],
+		[NSURLQueryItem queryItemWithName:@"client_id" value:TTV1Client(NO)],
+		[NSURLQueryItem queryItemWithName:@"lang" value:@"EN"],
+		[NSURLQueryItem queryItemWithName:@"appMode" value:mode],
+		[NSURLQueryItem queryItemWithName:@"client_unique_key" value:_key],
+		[NSURLQueryItem queryItemWithName:@"code_challenge" value:TTBase64URL([NSData dataWithBytes:hash length:sizeof hash])],
+		[NSURLQueryItem queryItemWithName:@"code_challenge_method" value:@"S256"],
+		[NSURLQueryItem queryItemWithName:@"restrict_signup" value:@"true"],
+	];
+	return c.URL;
 }
 
 - (void)viewDidLoad {
 	[super viewDidLoad];
 	self.title = TTL(@"TIDAL Login", @"TIDAL 로그인");
 	self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(close)];
-	uint8_t raw[32], hash[CC_SHA256_DIGEST_LENGTH];
+	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:TTL(@"Passkey", @"패스키") style:UIBarButtonItemStylePlain target:self action:@selector(passkey)];
+	uint8_t raw[32];
 	arc4random_buf(raw, sizeof raw);
 	_verifier = TTBase64URL([NSData dataWithBytes:raw length:sizeof raw]);
-	NSData *v = [_verifier dataUsingEncoding:NSUTF8StringEncoding];
-	CC_SHA256(v.bytes, (CC_LONG)v.length, hash);
 	_key = [NSString stringWithFormat:@"%08x%08x", arc4random(), arc4random()];
-	NSURLComponents *c = [NSURLComponents componentsWithString:@"https://login.tidal.com/authorize"];
-	c.queryItems = @[
-		[NSURLQueryItem queryItemWithName:@"response_type" value:@"code"],
-		[NSURLQueryItem queryItemWithName:@"redirect_uri" value:kV1Redirect],
-		[NSURLQueryItem queryItemWithName:@"client_id" value:TTV1Client(NO)],
-		[NSURLQueryItem queryItemWithName:@"lang" value:@"EN"],
-		[NSURLQueryItem queryItemWithName:@"appMode" value:@"android"],
-		[NSURLQueryItem queryItemWithName:@"client_unique_key" value:_key],
-		[NSURLQueryItem queryItemWithName:@"code_challenge" value:TTBase64URL([NSData dataWithBytes:hash length:sizeof hash])],
-		[NSURLQueryItem queryItemWithName:@"code_challenge_method" value:@"S256"],
-		[NSURLQueryItem queryItemWithName:@"restrict_signup" value:@"true"],
-	];
 	WKWebView *web = [[WKWebView alloc] initWithFrame:self.view.bounds configuration:[WKWebViewConfiguration new]];
 	web.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
 	web.navigationDelegate = self;
 	[self.view addSubview:web];
-	[web loadRequest:[NSURLRequest requestWithURL:c.URL]];
+	[web loadRequest:[NSURLRequest requestWithURL:[self authorizeURL:kV1Redirect mode:@"android"]]];
 }
 
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
+
+- (void)passkey {
+	__weak TTV1LoginPage *weak = self;
+	_session = [[ASWebAuthenticationSession alloc] initWithURL:[self authorizeURL:kV1AppRedirect mode:@"ios"] callbackURLScheme:@"tidal"
+	                                         completionHandler:^(NSURL *u, NSError *e) {
+		                                         dispatch_async(dispatch_get_main_queue(), ^{
+			                                         if (u) return [weak finish:u redirect:kV1AppRedirect];
+			                                         TTLog(@"v1 passkey session ended: %@", e);
+		                                         });
+	                                         }];
+	_session.presentationContextProvider = self;
+	if (![_session start]) TTLog(@"v1 passkey session did not start");
+}
+
+- (ASPresentationAnchor)presentationAnchorForWebAuthenticationSession:(ASWebAuthenticationSession *)session { return self.view.window; }
 
 - (void)webView:(WKWebView *)web decidePolicyForNavigationAction:(WKNavigationAction *)action decisionHandler:(void (^)(WKNavigationActionPolicy))decide {
 	NSURL *u = action.request.URL;
 	if (![u.absoluteString hasPrefix:kV1Redirect]) return decide(WKNavigationActionPolicyAllow);
 	decide(WKNavigationActionPolicyCancel);
+	[self finish:u redirect:kV1Redirect];
+}
+
+- (void)finish:(NSURL *)u redirect:(NSString *)redirect {
 	if (_done) return;
 	_done = YES;
-	NSString *code;
-	for (NSURLQueryItem *q in [NSURLComponents componentsWithURL:u resolvingAgainstBaseURL:NO].queryItems)
+	NSString *code, *error;
+	for (NSURLQueryItem *q in [NSURLComponents componentsWithURL:u resolvingAgainstBaseURL:NO].queryItems) {
 		if ([q.name isEqualToString:@"code"]) code = q.value;
+		if ([q.name isEqualToString:@"error_description"] || (!error && [q.name isEqualToString:@"error"])) error = q.value;
+	}
 	UIViewController *nav = self.navigationController;
-	if (!code) return TTV1Done(nav, TTL(@"Login failed", @"로그인에 실패했어요"), nil);
+	if (!code) {
+		TTLog(@"v1 login: no code from %@ (%@)", redirect, error ?: @"");
+		return TTV1Done(nav, TTL(@"Login failed", @"로그인에 실패했어요"), error);
+	}
 	TTV1Auth(@"token",
-	         @{ @"code": code, @"client_id": TTV1Client(NO), @"grant_type": @"authorization_code", @"redirect_uri": kV1Redirect, @"scope": kV1Scope, @"code_verifier": _verifier,
+	         @{ @"code": code, @"client_id": TTV1Client(NO), @"grant_type": @"authorization_code", @"redirect_uri": redirect, @"scope": kV1Scope, @"code_verifier": _verifier,
 	            @"client_unique_key": _key },
 	         ^(NSDictionary *j, NSInteger status) {
 		         if (!TTAs(j[@"access_token"], NSString.class)) {
@@ -482,7 +517,7 @@ static void TTV1Done(UIViewController *vc, NSString *title, NSString *message) {
 			         return TTV1Done(nav, TTL(@"Login failed", @"로그인에 실패했어요"), j[@"error_description"] ?: j[@"error"]);
 		         }
 		         TTV1Save(TTV1Record(j, nil));
-		         TTLog(@"v1 login ok");
+		         TTLog(@"v1 login ok (%@)", redirect);
 		         TTV1Done(nav, TTL(@"Logged in", @"로그인했어요"),
 		                  TTL(@"Offline Download (v1) and Music Haptics (song analysis) now use this login.", @"이제 오프라인 다운로드(v1)와 음악 햅틱(곡 분석)이 이 로그인을 써요."));
 	         });
