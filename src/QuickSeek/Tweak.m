@@ -737,18 +737,21 @@ __attribute__((constructor)) static void QSInit(void) {
 	QSSwap(AVPlayer.class, @selector(addPeriodicTimeObserverForInterval:queue:usingBlock:), (IMP)hook_addPeriodic, &orig_addPeriodic);
 	QSSwap(AVPlayerItem.class, @selector(currentTime), (IMP)hook_itemTime, &orig_itemTime);
 	if (class_getMethodImplementation(AVQueuePlayer.class, @selector(seekToTime:completionHandler:)) != (IMP)hook_p2) QSLog(@"AVQueuePlayer has its own seek");
-	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerRateDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+	// queue:nil and a hop to main: with queue:main the posting thread waits for main, a deadlock when it holds a lock main wants
+	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerRateDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *note) {
 		AVPlayer *p = [note.object isKindOfClass:AVPlayer.class] ? note.object : nil;
-		QSAddPlayer(p);
-		QSBridge *b = atomic_load(&gCur);
-		if (p && p.rate == 0 && b && b->item == (__bridge const void *)p.currentItem) QSCancel(@"TIDAL paused");
-		if (QSPlaying() || !gEngine.isRunning || atomic_load(&gStarting)) return;
-		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+		dispatch_async(dispatch_get_main_queue(), ^{
+			QSAddPlayer(p);
+			QSBridge *b = atomic_load(&gCur);
+			if (p && p.rate == 0 && b && b->item == (__bridge const void *)p.currentItem) QSCancel(@"TIDAL paused");
 			if (QSPlaying() || !gEngine.isRunning || atomic_load(&gStarting)) return;
-			@synchronized (AVAudioEngine.class) {
-				[gEngine pause];
-			}
-			QSLog(@"engine: paused with TIDAL");
+			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+				if (QSPlaying() || !gEngine.isRunning || atomic_load(&gStarting)) return;
+				@synchronized (AVAudioEngine.class) {
+					[gEngine pause];
+				}
+				QSLog(@"engine: paused with TIDAL");
+			});
 		});
 	}];
 	QSLog(@"loaded, lead %.0f ms", gLead * 1000);

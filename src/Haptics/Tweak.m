@@ -737,10 +737,12 @@ __attribute__((constructor)) static void HTInit(void) {
 	gAsked = [NSMutableSet set];
 	gPlayers = [NSHashTable weakObjectsHashTable];
 	gLive = [NSMutableArray array];
-	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerRateDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerRateDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
 		AVPlayer *p = HTAs(n.object, AVPlayer.class);
-		if (p) [gPlayers addObject:p];
-		HTWake();
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (p) [gPlayers addObject:p];
+			HTWake();
+		});
 	}];
 	for (NSNotificationName name in @[ UIApplicationDidBecomeActiveNotification, UIApplicationWillResignActiveNotification, UIApplicationDidEnterBackgroundNotification ])
 		[NSNotificationCenter.defaultCenter addObserverForName:name object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) { HTApply(); }];

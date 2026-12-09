@@ -746,11 +746,17 @@ void KRScoreInit(void) {
 	gRefs = [NSMutableData data];
 	gMics = [NSMutableData data];
 	gShow = [NSMutableData data];
-	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerRateDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-		if ([n.object isKindOfClass:AVPlayer.class]) [gPlayers addObject:n.object];
-		KRWake();
+	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerRateDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+		id p = n.object;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if ([p isKindOfClass:AVPlayer.class]) [gPlayers addObject:p];
+			KRWake();
+		});
 	}];
-	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
-		if (n.object && n.object == gItem) KRFinish(), gItem = nil;
+	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+		id item = n.object;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if (item && item == gItem) KRFinish(), gItem = nil;
+		});
 	}];
 }
