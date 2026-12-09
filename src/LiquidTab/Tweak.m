@@ -316,6 +316,7 @@ static __weak LTTabs *gTabs;
 				? [[searchClass alloc] initWithViewControllerProvider:page]
 				: [[tabClass alloc] initWithTitle:labels ? b.accessibilityLabel ?: @"" : @"" image:[b imageForState:UIControlStateNormal]
 					identifier:[NSString stringWithFormat:@"liquidtab.%ld", (long)b.tag] viewControllerProvider:page];
+			[t setAccessibilityLabel:b.accessibilityLabel];
 			objc_setAssociatedObject(t, &kTag, @(b.tag), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 			[tabs addObject:t];
 		}
