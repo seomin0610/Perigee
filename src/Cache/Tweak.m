@@ -5,6 +5,7 @@
 
 static NSString *const kSize = @"ca.size";
 static NSString *const kHead = @"ca.head";
+static NSString *const kWifi = @"ca.wifi";
 static TTAudioSetCacheFn gSet;
 
 static void CALog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
@@ -26,9 +27,13 @@ static long long CABytes(void) {
 	return (long long)((v ? [v doubleValue] : 2) * 1e9);
 }
 
-static void CAApply(void) {
+static BOOL CAHead(void) {
 	id head = [NSUserDefaults.standardUserDefaults objectForKey:kHead];
-	gSet(CABytes(), !head || [head boolValue] ? 8 : 0);
+	return !head || [head boolValue];
+}
+
+static void CAApply(void) {
+	gSet(CABytes(), CAHead() ? 8 : 0, [NSUserDefaults.standardUserDefaults boolForKey:kWifi]);
 }
 
 static NSArray<NSURL *> *CAFiles(void) {
@@ -48,7 +53,6 @@ static NSString *CAUsage(void) {
 	return [NSString stringWithFormat:CAL(@"%@, %lu songs", @"%@, %lu곡"), [NSByteCountFormatter stringFromByteCount:total countStyle:NSByteCountFormatterCountStyleFile], (unsigned long)songs];
 }
 
-// ponytail: a song streamed this session reads its file while it plays, so the last 10 minutes stay; track the playing item if a longer song breaks
 static void CAClear(void) {
 	NSDate *recent = [NSDate dateWithTimeIntervalSinceNow:-600];
 	NSUInteger n = 0;
@@ -75,18 +79,14 @@ static void *CAPrepare(NSString *uri, double rate, unsigned ch, unsigned maxFram
 		   @"format": ^NSString *(double v) { return [NSString stringWithFormat:@"%g GB", v]; },
 		   @"set": ^(id v) { CAApply(); } },
 		@{ @"type": @"switch", @"key": kHead, @"default": @YES, @"title": CAL(@"Fetch Ahead", @"미리 받기"),
-		   @"detail": CAL(@"Starts of the songs on screen, on Wi-Fi", @"화면에 보이는 곡의 앞부분을 Wi-Fi에서 받아 둬요"), @"set": ^(id v) { CAApply(); } },
+		   @"set": ^(id v) { CAApply(); } },
+		@{ @"type": @"switch", @"key": kWifi, @"default": @NO, @"title": CAL(@"Wi-Fi Only", @"Wi-Fi에서만 받기"),
+		   @"visible": ^BOOL { return CAHead(); }, @"set": ^(id v) { CAApply(); } },
 		@{ @"type": @"action", @"title": CAL(@"Clear Cache", @"캐시 비우기"), @"destructive": @YES, @"value": ^NSString * { return CAUsage(); },
 		   @"set": ^{ CAClear(); } },
 		@{ @"type": @"action", @"title": CAL(@"Secondary Login", @"보조 로그인"), @"set": ^{ if (login) login(); },
 		   @"visible": ^BOOL { return login && user && !user(); } },
-	],
-	             @"footer": CAL(@"Songs you play are kept on the phone and start right away next time, even at a lower quality setting. "
-	                            @"Fetch Ahead gets the first seconds of the songs on screen in an album or playlist, so a tap on one starts at once. "
-	                            @"Needs Secondary Login; songs then play from the DRM-free stream. The oldest go first when it's full, and iOS may clear it when storage runs low.",
-	                            @"들은 곡을 폰에 저장해 두고 다음에 바로 재생해요. 셀룰러처럼 음질 설정이 낮을 때도 저장된 곡을 그대로 써요. "
-	                            @"미리 받기는 앨범이나 플레이리스트에서 화면에 보이는 곡의 첫 몇 초를 받아 둬서, 처음 듣는 곡도 누르면 바로 나와요. "
-	                            @"보조 로그인이 필요하고, 곡은 DRM 없는 스트림으로 재생돼요. 가득 차면 오래된 곡부터 지우고, 저장 공간이 모자라면 iOS가 비울 수도 있어요.") } ];
+	] } ];
 }
 @end
 

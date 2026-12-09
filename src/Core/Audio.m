@@ -166,6 +166,7 @@ static NSString *const kScheme = @"perigee";
 enum { kWindow = 6, kTries = 3, kProbe = 4096 };
 static NSMutableDictionary *gStreams;
 static _Atomic int gHeadTracks;
+static _Atomic bool gHeadWifi;
 enum { kHeadParts = 3, kHeadMax = 16, kHeadScreen = 12 };
 static const CFTimeInterval kHeadTTL = 600;
 static NSMutableDictionary<NSString *, NSDictionary *> *gHeads;
@@ -324,7 +325,7 @@ typedef struct {
 	s->_pre = [NSMutableArray arrayWithCapacity:parts.count];
 	for (NSUInteger i = 0; i < parts.count; i++) [s->_pre addObject:[NSMutableData data]];
 	s->_t0 = CFAbsoluteTimeGetCurrent();
-	s->_session = [s session:limit == parts.count];
+	s->_session = [s session:limit == parts.count || !atomic_load(&gHeadWifi)];
 	gStreams[dest.lastPathComponent] = s;
 	for (NSUInteger i = 0; i < parts.count; i++) [s fetch:i];
 }
@@ -671,7 +672,7 @@ static void TTAPrefetch(NSArray<NSString *> *tracks, NSUInteger limit) {
 				if (TTACached(track, want)) continue;
 				fresh++;
 				gHeads[key] = @{ @"at": now, @"seen": now };
-				[TTAInfoTask(track, want, token, YES, ^(NSArray<NSURL *> *parts, NSDictionary *info, NSString *name, NSString *why) {
+				[TTAInfoTask(track, want, token, atomic_load(&gHeadWifi), ^(NSArray<NSURL *> *parts, NSDictionary *info, NSString *name, NSString *why) {
 					dispatch_async(TTAQueue(), ^{
 						if (!parts) return (void)[gHeads removeObjectForKey:key];
 						gHeads[key] = @{ @"name": name, @"info": info, @"parts": parts, @"at": @(CFAbsoluteTimeGetCurrent()), @"seen": now };
@@ -1612,9 +1613,10 @@ void TTAudioAdd(const TTAudioStage *stage) {
 	TTASetup();
 }
 
-void TTAudioSetCache(long long bytes, int headTracks) {
+void TTAudioSetCache(long long bytes, int headTracks, BOOL wifiOnly) {
 	atomic_store(&gCacheBytes, bytes);
 	atomic_store(&gHeadTracks, headTracks);
+	atomic_store(&gHeadWifi, wifiOnly);
 	dispatch_async(TTAQueue(), ^{ TTAPrune(TTAFolder()); });
 }
 

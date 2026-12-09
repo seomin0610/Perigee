@@ -14,7 +14,7 @@ typedef void (*TTAudioAddFn)(const TTAudioStage *stage);
 typedef void (*TTAudioSourceFn)(NSString *track, NSURLRequest *manifest, void (^done)(NSArray<NSURL *> *parts, NSDictionary *info));
 typedef void (*TTAudioSetSourceFn)(TTAudioSourceFn source);
 
-typedef void (*TTAudioSetCacheFn)(long long bytes, int headTracks);
+typedef void (*TTAudioSetCacheFn)(long long bytes, int headTracks, BOOL wifiOnly);
 
 typedef void *(*TTAudioChainNewFn)(NSString *uri, double rate, unsigned ch, unsigned maxFrames);
 typedef void (*TTAudioChainRunFn)(void *chain, float **p, unsigned stride, size_t frames, BOOL start);
