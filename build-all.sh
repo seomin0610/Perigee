@@ -29,6 +29,7 @@ src/QuickSeek/TidalQuickSeek.dylib
 src/Karaoke/TidalKaraoke.dylib
 src/HeadphoneEQ/TidalHeadphoneEQ.dylib
 src/Loudness/TidalLoudness.dylib
+src/Cache/TidalCache.dylib
 src/LiquidTab/TidalLiquidTab.dylib
 src/Haptics/TidalHaptics.dylib
 src/Core/TidalCore.dylib
