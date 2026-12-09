@@ -32,6 +32,7 @@ void RLPruneDisk(NSString *dir, NSUInteger max);
 NSString *RLLineKey(NSString *s);
 NSArray<RLSyl *> *RLWords(NSString *text, double t);
 void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, NSString *(^trackId)(void), void (^done)(BOOL found));
+BOOL RLTranslateKeep(NSString *title, NSString *artist, NSString *trackId, NSString *dir);
 NSString *RLCacheBase(NSString *key);
 BOOL RLInLang(RLLine *l, NSString *lang);
 

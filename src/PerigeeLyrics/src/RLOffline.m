@@ -3,7 +3,7 @@
 #import <sys/stat.h>
 
 static NSMutableDictionary<NSString *, NSDictionary *> *gKept;
-static dispatch_queue_t gSaveQ;
+static dispatch_queue_t gSaveQ, gTrQ;
 
 static id RLAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 
@@ -20,6 +20,7 @@ static NSMutableDictionary *RLKept(void) {
 	dispatch_once(&once, ^{
 		gKept = [NSMutableDictionary dictionary];
 		gSaveQ = dispatch_queue_create("rl.offline", DISPATCH_QUEUE_SERIAL);
+		gTrQ = dispatch_queue_create("rl.offline.tr", DISPATCH_QUEUE_SERIAL);
 		[NSFileManager.defaultManager createDirectoryAtPath:RLCoversDir() withIntermediateDirectories:YES attributes:nil error:nil];
 		for (NSString *tid in [NSFileManager.defaultManager contentsOfDirectoryAtPath:RLKeptRoot() error:nil]) {
 			NSDictionary *i = [NSDictionary dictionaryWithContentsOfFile:[RLKeptDir(tid) stringByAppendingPathComponent:@"info.plist"]];
@@ -59,6 +60,17 @@ NSString *RLOfflineDir(NSString *title, NSString *artist, double duration) {
 	return nil;
 }
 
+static void RLKeptTranslate(NSString *tid) {
+	NSDictionary *info = RLOfflineTrack(tid);
+	NSString *lang = RLTrLang();
+	if (!info || !RLBool(@"tr", NO) || [info[@"tr"] isEqual:lang]) return;
+	if (!RLTranslateKeep(info[@"title"], info[@"artist"], tid, [RLKeptDir(tid) stringByAppendingPathComponent:@"tr"])) return;
+	NSMutableDictionary *now = [RLOfflineTrack(tid) mutableCopy];
+	if (!now) return;
+	now[@"tr"] = lang;
+	RLKeptSet(tid, now);
+}
+
 static void RLKeptSave(NSString *tid) {
 	NSDictionary *info = RLOfflineTrack(tid);
 	if (!info || [info[@"done"] boolValue]) return;
@@ -73,6 +85,7 @@ static void RLKeptSave(NSString *tid) {
 	if (!now) return;
 	now[@"done"] = @(done);
 	RLKeptSet(tid, now);
+	dispatch_async(gTrQ, ^{ RLKeptTranslate(tid); });
 	RLLog(@"offline save %@ (%@): %@", title, tid, done ? @"done" : @"retry on next launch");
 }
 
@@ -140,6 +153,7 @@ static void RLKeptPrune(void) {
 			RLKeptSet(tid, m);
 		}
 		if (here && ![i[@"done"] boolValue]) dispatch_async(gSaveQ, ^{ RLKeptSave(tid); });
+		else if (here && ![i[@"tr"] isEqual:RLTrLang()]) dispatch_async(gTrQ, ^{ RLKeptTranslate(tid); });
 		if (here || (!stored && -[i[@"saved"] timeIntervalSinceNow] < 7 * 86400)) continue;
 		[fm removeItemAtPath:RLKeptDir(tid) error:nil];
 		@synchronized (kept) { [kept removeObjectForKey:tid]; }

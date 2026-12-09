@@ -227,18 +227,25 @@ static void RLWriteMap(NSArray *map, NSString *file) {
 	[[NSJSONSerialization dataWithJSONObject:map options:0 error:nil] writeToFile:file atomically:YES];
 }
 
+static NSString *RLKeptMapFile(NSString *dir, NSString *source, NSString *lang) {
+	return dir ? [dir stringByAppendingPathComponent:[NSString stringWithFormat:@"%@.%@.json", source, lang]] : nil;
+}
+
 static void RLSaveMap(NSString *source, NSString *title, NSString *artist, NSString *lang, NSArray *map) {
 	NSString *key = RLMapKey(source, title, artist, lang);
 	[gMaps setObject:map forKey:key];
 	if (!map.count) return;
 	RLWriteMap(map, [RLCacheBase(key) stringByAppendingPathExtension:@"tr"]);
+	NSString *kept = RLOfflineDir(title, artist, 0);
+	if (kept) RLWriteMap(map, RLKeptMapFile([kept stringByAppendingPathComponent:@"tr"], source, lang));
 }
 
 static NSArray *RLMapFor(NSString *source, NSString *title, NSString *artist, NSString *lang, BOOL fetch) {
 	NSString *key = RLMapKey(source, title, artist, lang);
 	NSArray *map = [gMaps objectForKey:key];
 	if (map) return map;
-	map = RLReadMap([RLCacheBase(key) stringByAppendingPathExtension:@"tr"]);
+	NSString *kept = RLOfflineDir(title, artist, 0);
+	map = RLReadMap([RLCacheBase(key) stringByAppendingPathExtension:@"tr"]) ?: RLReadMap(RLKeptMapFile([kept stringByAppendingPathComponent:@"tr"], source, lang));
 	if (map) {
 		[gMaps setObject:map forKey:key];
 		return map;
@@ -381,3 +388,20 @@ void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NS
 	});
 }
 
+
+BOOL RLTranslateKeep(NSString *title, NSString *artist, NSString *trackId, NSString *dir) {
+	RLTrInit();
+	if (!title.length || !artist.length) return YES;
+	NSString *lang = RLTrLang();
+	BOOL ok = YES;
+	for (NSString *source in RLTrOrder(lang, trackId.length > 0)) {
+		NSString *file = RLKeptMapFile(dir, source, lang);
+		if ([NSFileManager.defaultManager fileExistsAtPath:file]) continue;
+		NSArray *map = RLMapFor(source, title, artist, lang, YES);
+		if (!map && [source isEqualToString:@"perigee"] && (map = RLPerigeeFor(trackId))) RLSaveMap(source, title, artist, lang, map);
+		if (!map) ok = NO;
+		else if (map.count) RLWriteMap(map, file);
+	}
+	RLLog(@"offline translations %@ for %@: %@", lang, title, ok ? @"kept" : @"retry on next launch");
+	return ok;
+}
