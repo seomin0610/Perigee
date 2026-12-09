@@ -649,6 +649,8 @@ static void TTAEvict(void) {
 	}];
 }
 
+static NSArray<NSString *> *gRadio;
+
 static void TTAPrefetch(NSArray<NSString *> *tracks, NSUInteger limit) {
 	NSString *want = [NSUserDefaults.standardUserDefaults stringForKey:kWant];
 	if (!want || atomic_load(&gHeadTracks) <= 0) return;
@@ -687,7 +689,7 @@ static void TTAPrefetch(NSArray<NSString *> *tracks, NSUInteger limit) {
 static BOOL TTAList(NSURLRequest *r) {
 	NSString *path = r.URL.path;
 	BOOL list = NO;
-	for (NSString *end in @[ @"/items", @"/relationships/tracks", @"/toptracks", @"/pages/album", @"/pages/playlist", @"/pages/mix" ]) list = list || [path hasSuffix:end];
+	for (NSString *end in @[ @"/items", @"/relationships/tracks", @"/toptracks", @"/pages/album", @"/pages/playlist", @"/pages/mix", @"/favorites/tracks", @"/home/feed/static", @"/view-all" ]) list = list || [path hasSuffix:end];
 	return list && [r.HTTPMethod isEqualToString:@"GET"] && [r.URL.host hasSuffix:@"tidal.com"] && ![path containsString:@"/searchResults/"] && ![path containsString:@"/recommendations/"];
 }
 
@@ -707,21 +709,40 @@ static BOOL TTAFirstPage(NSString *path) {
 	}
 }
 
-static void TTATracks(id node, NSMutableOrderedSet<NSString *> *out, NSMutableDictionary<NSString *, NSString *> *titles) {
+static void TTATracks(id node, NSMutableOrderedSet<NSString *> *out, NSMutableDictionary<NSString *, NSString *> *titles, BOOL any) {
 	if ([node isKindOfClass:NSArray.class]) {
-		for (id x in node) TTATracks(x, out, titles);
+		for (id x in node) TTATracks(x, out, titles, any);
 		return;
 	}
 	NSDictionary *d = TTAAs(node, NSDictionary.class);
 	if (!d) return;
-	NSDictionary *t = [d[@"type"] isEqual:@"track"] ? TTAAs(d[@"item"], NSDictionary.class) : d;
+	BOOL track = [[TTAAs(d[@"type"], NSString.class) lowercaseString] isEqual:@"track"];
+	NSDictionary *t = track ? TTAAs(d[@"item"], NSDictionary.class) ?: TTAAs(d[@"data"], NSDictionary.class) ?: d : d;
 	NSString *tid = TTAAs(t[@"id"], NSString.class) ?: [TTAAs(t[@"id"], NSNumber.class) stringValue];
-	if (tid.longLongValue > 0 && (t != d || [d[@"type"] isEqual:@"tracks"] || (d[@"isrc"] && d[@"title"]))) {
+	if (tid.longLongValue > 0 && (track || [d[@"type"] isEqual:@"tracks"] || (d[@"title"] && (d[@"isrc"] || (TTAAs(d[@"album"], NSDictionary.class) && d[@"duration"]))))) {
 		[out addObject:tid];
 		NSString *title = TTAAs(t[@"title"], NSString.class) ?: TTAAs(TTAAs(t[@"attributes"], NSDictionary.class)[@"title"], NSString.class);
 		if (title.length) titles[tid] = title;
 	}
-	for (NSString *k in @[ @"data", @"rows", @"modules", @"pagedList", @"items", @"item", @"included" ]) TTATracks(d[k], out, titles);
+	NSArray *keys = @[ @"data", @"rows", @"modules", @"pagedList", @"items", @"item", @"included" ];
+	for (NSString *k in keys) TTATracks(d[k], out, titles, any);
+	if (any)
+		for (NSString *k in [d.allKeys sortedArrayUsingSelector:@selector(compare:)])
+			if (![keys containsObject:k]) TTATracks(d[k], out, titles, any);
+}
+
+static NSString *TTAShape(id node, int depth) {
+	if ([node isKindOfClass:NSArray.class]) return [NSString stringWithFormat:@"[%lu]%@", (unsigned long)[node count], [node count] && depth < 7 ? TTAShape([node firstObject], depth + 1) : @""];
+	if (![node isKindOfClass:NSDictionary.class]) return @"";
+	if (depth >= 7) return @"{..}";
+	NSMutableArray *parts = [NSMutableArray array];
+	for (NSString *k in [[node allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+		id v = node[k];
+		if ([v isKindOfClass:NSString.class] && [k isEqualToString:@"type"]) [parts addObject:[NSString stringWithFormat:@"type=%@", v]];
+		else if ([v isKindOfClass:NSArray.class] || [v isKindOfClass:NSDictionary.class]) [parts addObject:[k stringByAppendingString:TTAShape(v, depth + 1)]];
+		else [parts addObject:k];
+	}
+	return [NSString stringWithFormat:@"{%@}", [parts componentsJoinedByString:@","]];
 }
 
 #pragma mark - On screen
@@ -770,6 +791,191 @@ static void TTATitles(NSDictionary<NSString *, NSString *> *titles, NSArray<NSSt
 		TTALog(@"head: %lu on screen", (unsigned long)n);
 		if (!n) TTAPrefetch(first, (NSUInteger)atomic_load(&gHeadTracks));
 	});
+}
+
+#pragma mark - Play queue
+
+static NSMutableDictionary<NSString *, id> *gQueueOrig;
+
+static NSString *TTAQTitle(id x) {
+	id t = [x respondsToSelector:@selector(title)] ? [x performSelector:@selector(title)] : nil;
+	return [t isKindOfClass:NSString.class] ? t : nil;
+}
+
+static NSString *TTAQDescribe(id x) {
+	if (![x isKindOfClass:NSArray.class]) return x ? NSStringFromClass([x class]) : @"nil";
+	NSMutableArray *names = [NSMutableArray array];
+	for (id i in [x subarrayWithRange:NSMakeRange(0, MIN(3, [x count]))]) [names addObject:TTAQTitle(i) ?: NSStringFromClass([i class])];
+	return [NSString stringWithFormat:@"%lu [%@]", (unsigned long)[x count], [names componentsJoinedByString:@", "]];
+}
+
+static _Atomic double gEndedAt, gNextAt, gReplacedAt;
+
+static long TTAQLong(id o, SEL sel) {
+	return [o respondsToSelector:sel] ? ((long (*)(id, SEL))objc_msgSend)(o, sel) : -1;
+}
+
+static id TTAQItem(id queue, long i) {
+	return [queue respondsToSelector:@selector(itemAtIndex:)] ? ((id (*)(id, SEL, long))objc_msgSend)(queue, @selector(itemAtIndex:), i) : nil;
+}
+
+static uintptr_t TTAQPosition(id queue, uintptr_t pos) {
+	CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+	if (now - atomic_load(&gReplacedAt) > 1 || (now - atomic_load(&gEndedAt) > 3 && now - atomic_load(&gNextAt) > 3)) return pos;
+	if (!NSThread.isMainThread) return TTALog(@"queue: autoplay position set off the main thread"), pos;
+	long count = TTAQLong(queue, @selector(itemsCount));
+	if (count <= 0 || (long)pos < 0 || (long)pos >= count) return pos;
+	NSMutableArray<NSArray *> *known = [NSMutableArray array];
+	for (long i = 0; i < count; i++) [known addObject:gTitles[TTAQTitle(TTAQItem(queue, i)) ?: @""].array ?: @[]];
+	NSString *want = [NSUserDefaults.standardUserDefaults stringForKey:kWant];
+	NSMutableArray<NSNumber *> *ready = [NSMutableArray array], *at = [NSMutableArray array];
+	__block NSUInteger inMix = 0;
+	dispatch_sync(TTAQueue(), ^{
+		NSSet *mix = [NSSet setWithArray:gRadio ?: @[]];
+		[known enumerateObjectsUsingBlock:^(NSArray *cands, NSUInteger i, BOOL *stop) {
+			NSString *tid = nil;
+			for (NSString *c in cands) if ([mix containsObject:c]) { tid = c; break; }
+			[at addObject:tid ? @([gRadio indexOfObject:tid]) : @-1];
+			if (!tid) return;
+			inMix++;
+			if (want && [at.lastObject integerValue] > 0 && ([gHeads[[NSString stringWithFormat:@"%@-%@", tid, want]][@"name"] length] || TTACached(tid, want))) [ready addObject:@(i)];
+		}];
+	});
+	if (inMix * 10 < (NSUInteger)count * 9) return pos;
+	if ([ready containsObject:@(pos)]) return TTALog(@"queue: autoplay opens at %lu (#%@ of the mix), head ready", (unsigned long)pos, at[pos]), pos;
+	if (!ready.count) return TTALog(@"queue: autoplay opens at %lu (#%@ of the mix), no head ready", (unsigned long)pos, at[pos]), pos;
+	NSUInteger pick = ready[arc4random_uniform((uint32_t)ready.count)].unsignedIntegerValue;
+	TTALog(@"queue: autoplay opens at %lu (#%@ of the mix, head ready, %lu ready) instead of %lu (#%@)", (unsigned long)pick, at[pick], (unsigned long)ready.count, (unsigned long)pos, at[pos]);
+	return pick;
+}
+
+static uintptr_t TTAQHook(id self, SEL _cmd, uintptr_t a, uintptr_t b, uintptr_t c, uintptr_t d) {
+	NSString *sel = NSStringFromSelector(_cmd);
+	IMP orig = [gQueueOrig[sel] pointerValue];
+	char type = method_getTypeEncoding(class_getInstanceMethod(object_getClass(self), _cmd))[0];
+	char arg = [gQueueOrig[[sel stringByAppendingString:@" @"]] charValue];
+	if ([sel hasPrefix:@"setPosition"]) a = TTAQPosition(self, a);
+	if ([sel hasPrefix:@"replacePlayQueueItems"] || [sel hasPrefix:@"setPlayQueueItems"]) atomic_store(&gReplacedAt, CFAbsoluteTimeGetCurrent());
+	if ([sel hasPrefix:@"playNextItem"]) atomic_store(&gNextAt, CFAbsoluteTimeGetCurrent());
+	uintptr_t r = ((uintptr_t (*)(id, SEL, uintptr_t, uintptr_t, uintptr_t, uintptr_t))orig)(self, _cmd, a, b, c, d);
+	NSString *what = ![sel containsString:@":"] ? @"" : arg == '@' ? TTAQDescribe((__bridge id)(void *)a) : [NSString stringWithFormat:@"%ld", (long)a];
+	NSString *after = @"";
+	if ([sel isEqualToString:@"setPlayQueueItems:"] || [sel hasPrefix:@"setPosition"] || [sel hasPrefix:@"playCurrentItem"])
+		after = [NSString stringWithFormat:@", now at %ld %@", TTAQLong(self, @selector(currentPosition)), TTAQTitle(TTAQItem(self, TTAQLong(self, @selector(currentPosition)))) ?: @"-"];
+	if ([sel isEqualToString:@"showAutoPlayStartedAlert"]) after = [NSString stringWithFormat:@", shuffle %ld", TTAQLong(self, @selector(isUsingShuffle)) & 0xff];
+	TTALog(@"queue: %s %@ %@%@%@", class_getName(object_getClass(self)), sel, what, type == 'B' || type == 'c' ? (r & 0xff ? @" -> yes" : @" -> no") : @"", after);
+	return r;
+}
+
+static void TTAQSetup(void) {
+	gQueueOrig = [NSMutableDictionary dictionary];
+	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+		if (objc_getAssociatedObject(n.object, &kTrackKey)) atomic_store(&gEndedAt, CFAbsoluteTimeGetCurrent());
+	}];
+	NSDictionary *want = @{
+		@"_TtC4WiMP16PlayQueueManager": @[ @"startLoadingAutoPlayIfNeeded", @"dataLoadedWithItems:source:options:", @"showAutoPlayStartedAlert" ],
+		@"_TtC4WiMP14LocalPlayQueue": @[ @"setPlayQueueItems:", @"replacePlayQueueItemsWith:options:completion:", @"sourceDataLoadedWithOptions:", @"shuffleStateDidChange", @"setPosition:", @"setPositionAndPlay:interaction:", @"playCurrentItemWithInteraction:isNext:", @"playNextItemWithInteraction:" ],
+	};
+	for (NSString *name in want) {
+		Class c = objc_getClass(name.UTF8String);
+		for (NSString *sel in want[name]) {
+			Method m = c ? class_getInstanceMethod(c, NSSelectorFromString(sel)) : NULL;
+			if (!m) {
+				TTALog(@"queue: no %@ on %@", sel, name);
+				continue;
+			}
+			unsigned n = method_getNumberOfArguments(m);
+			char ret[8], arg[8];
+			method_getReturnType(m, ret, sizeof ret);
+			BOOL ok = n <= 6 && !strchr("fd{(", ret[0]);
+			for (unsigned i = 2; i < n && ok; i++) {
+				method_getArgumentType(m, i, arg, sizeof arg);
+				ok = !strchr("fd{(", arg[0]);
+				if (i == 2) gQueueOrig[[sel stringByAppendingString:@" @"]] = @(arg[0]);
+			}
+			if (!ok) {
+				TTALog(@"queue: %@ takes %s, not hooked", sel, method_getTypeEncoding(m));
+				continue;
+			}
+			gQueueOrig[sel] = [NSValue valueWithPointer:method_setImplementation(m, (IMP)TTAQHook)];
+		}
+	}
+}
+
+#pragma mark - Recent searches
+
+static id TTARecentValue(id v, NSArray *objects) {
+	if (!objects || ![NSStringFromClass([v class]) containsString:@"UID"]) return v;
+	NSRange r = [[v description] rangeOfString:@"value = "];
+	NSInteger i = r.location == NSNotFound ? -1 : [[[v description] substringFromIndex:NSMaxRange(r)] integerValue];
+	return i >= 0 && i < (NSInteger)objects.count ? objects[i] : nil;
+}
+
+static NSString *TTARecentString(id v) {
+	return [v isKindOfClass:NSString.class] ? v : [v isKindOfClass:NSNumber.class] ? [v stringValue] : nil;
+}
+
+static void TTARecentWalk(id node, NSArray *objects, NSMutableOrderedSet<NSString *> *ids, NSMutableDictionary<NSString *, NSString *> *titles) {
+	if ([node isKindOfClass:NSArray.class]) {
+		for (id x in node) TTARecentWalk(x, objects, ids, titles);
+		return;
+	}
+	if (![node isKindOfClass:NSDictionary.class]) return;
+	NSDictionary *d = node;
+	NSString *type = [TTARecentString(TTARecentValue(d[@"type"], objects)) lowercaseString];
+	NSString *tid = TTARecentString(TTARecentValue(d[@"itemId"] ?: d[@"id"], objects));
+	NSString *album = TTARecentString(TTARecentValue(d[@"albumId"], objects));
+	NSString *title = TTARecentString(TTARecentValue(d[@"title"], objects));
+	BOOL numeric = [type rangeOfCharacterFromSet:NSCharacterSet.letterCharacterSet].location == NSNotFound;
+	BOOL track = [type containsString:@"track"] || (numeric && album.longLongValue > 0 && ![album isEqual:tid]);
+	if (tid.longLongValue > 0 && track && ![type containsString:@"video"]) {
+		[ids addObject:tid];
+		if (title.length) titles[tid] = title;
+	}
+	if (!objects)
+		for (id v in d.allValues) TTARecentWalk(v, nil, ids, titles);
+}
+
+static void TTARecent(void) {
+	static CFAbsoluteTime last;
+	if (CFAbsoluteTimeGetCurrent() - last < 30 || atomic_load(&gHeadTracks) <= 0) return;
+	last = CFAbsoluteTimeGetCurrent();
+	Class helper = objc_getClass("_TtC4WiMP15DirectoryHelper");
+	id path = [helper respondsToSelector:@selector(searchHistoryPath)] ? [helper performSelector:@selector(searchHistoryPath)] : [helper instancesRespondToSelector:@selector(searchHistoryPath)] ? [[helper new] performSelector:@selector(searchHistoryPath)] : nil;
+	NSString *file = [path isKindOfClass:NSURL.class] ? [path path] : path;
+	if (![file isKindOfClass:NSString.class]) return TTALog(@"recent: no history path (%@)", [path class]);
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		NSData *d = [NSData dataWithContentsOfFile:file];
+		if (!d) return TTALog(@"recent: nothing at %@", file.lastPathComponent);
+		NSMutableOrderedSet<NSString *> *ids = [NSMutableOrderedSet orderedSet];
+		NSMutableDictionary<NSString *, NSString *> *titles = [NSMutableDictionary dictionary];
+		id doc = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+		NSArray *objects = nil;
+		if (doc) TTARecentWalk(doc, nil, ids, titles);
+		else {
+			doc = [NSPropertyListSerialization propertyListWithData:d options:0 format:NULL error:nil];
+			objects = TTAAs(TTAAs(doc, NSDictionary.class)[@"$objects"], NSArray.class);
+			for (id o in objects) TTARecentWalk(o, objects, ids, titles);
+		}
+		TTALog(@"recent: %lu songs in %@ (%lu bytes, %@)", (unsigned long)ids.count, file.lastPathComponent, (unsigned long)d.length, objects ? @"archive" : doc ? @"json" : @"unknown");
+		if (!ids.count) {
+			id sample = doc;
+			for (id o in objects) if ([o isKindOfClass:NSDictionary.class] && o[@"title"]) { sample = o; break; }
+			NSMutableArray *parts = [NSMutableArray array];
+			if (objects && [sample isKindOfClass:NSDictionary.class])
+				for (NSString *k in [sample allKeys]) [parts addObject:[NSString stringWithFormat:@"%@=%@", k, [[TTARecentValue(sample[k], objects) description] substringToIndex:MIN(24, [[TTARecentValue(sample[k], objects) description] length])]]];
+			TTALog(@"recent: shape %@", objects ? [parts componentsJoinedByString:@","] : TTAShape(doc, 0));
+			return;
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{ TTATitles(titles, nil, NO); });
+		TTAPrefetch(ids.array, (NSUInteger)atomic_load(&gHeadTracks));
+	});
+}
+
+static NSInteger (*orig_suggestRows)(id, SEL, UITableView *, NSInteger);
+static NSInteger hook_suggestRows(id self, SEL _cmd, UITableView *table, NSInteger section) {
+	TTARecent();
+	return orig_suggestRows(self, _cmd, table, section);
 }
 
 static __weak UIScrollView *gScrolled;
@@ -866,11 +1072,24 @@ static void hook_setOffset(UIScrollView *self, SEL _cmd, CGPoint p) {
 			[found addObject:TTAAs(TTAAs(res[@"tracks"], NSDictionary.class)[@"items"], NSArray.class) ?: @[]];
 			doc = found;
 		}
-		TTATracks(doc, ids, titles);
-		if (!ids.count) return TTALog(@"head: no songs in %@ (%lu bytes)", req.URL.path, (unsigned long)d.length);
+		TTATracks(doc, ids, titles, NO);
+		if (!ids.count) {
+			TTATracks(doc, ids, titles, YES);
+			if (ids.count) TTALog(@"head: %lu songs only outside the usual keys in %@", (unsigned long)ids.count, req.URL.path);
+		}
+		if (!ids.count) {
+			NSString *shape = TTAShape(doc, 0);
+			TTALog(@"head: no songs in %@ (%lu bytes)", req.URL.path, (unsigned long)d.length);
+			for (NSUInteger i = 0; d.length > 1000 && i < shape.length; i += 800) TTALog(@"head: shape %@", [shape substringWithRange:NSMakeRange(i, MIN(800, shape.length - i))]);
+			return;
+		}
 		BOOL first = search || TTAFirstPage(req.URL.path);
 		TTALog(@"head: %lu songs, %lu titles in %@", (unsigned long)ids.count, (unsigned long)titles.count, req.URL.path);
 		dispatch_async(dispatch_get_main_queue(), ^{ TTATitles(titles, first ? ids.array : nil, search); });
+		if ([req.URL.path hasSuffix:@"/pages/mix"]) {
+			dispatch_async(TTAQueue(), ^{ gRadio = ids.array; });
+			TTAPrefetch(ids.array, (NSUInteger)atomic_load(&gHeadTracks));
+		}
 	}]];
 }
 
@@ -897,6 +1116,10 @@ static void hook_setOffset(UIScrollView *self, SEL _cmd, CGPoint p) {
 	NSString *want = TTAQuality(orig.URL);
 	if (![want isEqualToString:[NSUserDefaults.standardUserDefaults stringForKey:kWant]]) [NSUserDefaults.standardUserDefaults setObject:want forKey:kWant];
 	dispatch_block_t tidal = ^{ [self send:orig]; };
+	dispatch_async(TTAQueue(), ^{
+		NSUInteger at = [gRadio indexOfObject:track];
+		if (gRadio && at != NSNotFound) TTALog(@"head: %@ is #%lu of %lu in the last mix", track, (unsigned long)at, (unsigned long)gRadio.count);
+	});
 	NSDictionary *hit = TTACached(track, want);
 	if (hit) {
 		TTALog(@"%@: from cache %@", track, hit[@"name"]);
@@ -1376,6 +1599,9 @@ static void TTASetup(void) {
 		TTASwap(AVPlayerItem.class, @selector(setAudioMix:), (IMP)hook_setAudioMix, &orig_setAudioMix);
 		TTASwap(AVURLAsset.class, @selector(initWithURL:options:), (IMP)hook_assetInit, &orig_assetInit);
 		TTASwap(UIScrollView.class, @selector(setContentOffset:), (IMP)hook_setOffset, &orig_setOffset);
+		TTAQSetup();
+		Class suggest = objc_getClass("_TtC4WiMP22SearchSuggestionModule");
+		if (suggest && class_getInstanceMethod(suggest, @selector(tableView:numberOfRowsInSection:))) TTASwap(suggest, @selector(tableView:numberOfRowsInSection:), (IMP)hook_suggestRows, &orig_suggestRows);
 		TTALog(@"ready");
 	});
 }
