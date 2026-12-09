@@ -790,6 +790,46 @@ static double RLSmooth(double p) {
 	trLang.showsMenuAsPrimaryAction = YES;
 	trLang.changesSelectionAsPrimaryAction = YES;
 	[self row:RLL(@"Translation Language", @"번역 언어") control:trLang];
+	NSArray<RLLine *> *trLines = RLStore.shared.lines;
+	if (song && by && trLines.count) {
+		NSString *lang = RLTrLang(), *autoWord = RLL(@"Auto", @"자동"), *trackId = RLSeen(song, RLStore.shared.duration)[3];
+		NSString *(^label)(NSString *) = ^NSString *(NSString *s) {
+			return !s ? autoWord : [s isEqualToString:@"lyrics"] ? RLSourceName(trLines) ?: RLL(@"Lyrics", @"가사") : RLTrLabel(s);
+		};
+		UIButtonConfiguration *tc = [UIButtonConfiguration grayButtonConfiguration];
+		tc.title = label(RLTrPicked(song, by, lang));
+		UIButton *trSrc = [UIButton buttonWithConfiguration:tc primaryAction:nil];
+		__weak UIButton *weakTr = trSrc;
+		void (^useTr)(NSString *) = ^(NSString *source) {
+			RLTrPick(song, by, lang, source);
+			RLSettingsChanged(@"trPick");
+			UIButtonConfiguration *c = weakTr.configuration;
+			c.title = label(source);
+			weakTr.configuration = c;
+		};
+		trSrc.menu = [UIMenu menuWithChildren:@[ [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+			RLTrProviders(trLines, song, by, lang, trackId, ^(NSArray<NSArray *> *items) {
+				NSString *picked = RLTrPicked(song, by, lang);
+				NSUInteger keyed = [trLines indexesOfObjectsPassingTest:^BOOL(RLLine *l, NSUInteger i, BOOL *stop) { return l.key.length > 0; }].count;
+				UIAction *a = [UIAction actionWithTitle:autoWord image:nil identifier:nil handler:^(UIAction *x) { useTr(nil); }];
+				a.subtitle = RLL(@"Fills each line from the first provider that has it", @"줄마다 먼저 있는 제공자로 채워요");
+				a.state = picked ? UIMenuElementStateOff : UIMenuElementStateOn;
+				NSMutableArray<UIMenuElement *> *menu = [NSMutableArray arrayWithObject:a];
+				for (NSArray *it in items) {
+					NSString *s = it[0];
+					NSInteger n = [it[1] integerValue];
+					UIAction *p = [UIAction actionWithTitle:label(s) image:nil identifier:nil handler:^(UIAction *x) { useTr(s); }];
+					p.subtitle = n < 0 ? RLL(@"Asked when picked, can take a minute", @"고르면 요청해요, 1분 넘게 걸릴 수 있어요")
+					                   : [NSString stringWithFormat:RLL(@"%ld of %lu lines", @"%2$lu줄 중 %1$ld줄"), (long)n, (unsigned long)keyed];
+					p.state = [s isEqualToString:picked] ? UIMenuElementStateOn : UIMenuElementStateOff;
+					[menu addObject:p];
+				}
+				completion(menu);
+			});
+		}] ]];
+		trSrc.showsMenuAsPrimaryAction = YES;
+		[self row:RLL(@"Translation Provider", @"번역 제공자") control:trSrc];
+	}
 	UISegmentedControl *trPos = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Below", @"아래"), RLL(@"Above", @"위") ]];
 	trPos.selectedSegmentIndex = RLNum(@"trPos", 0) > 0;
 	[trPos addAction:[UIAction actionWithHandler:^(UIAction *a) {

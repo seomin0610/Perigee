@@ -207,9 +207,13 @@ static void RLOfflineButton(NSString *title, NSString *artist, double duration);
 }
 
 - (void)translate {
+	[self translate:NO];
+}
+
+- (void)translate:(BOOL)force {
 	NSArray<RLLine *> *lines = self.lines;
 	NSString *lang = RLTrLang();
-	if (!RLBool(@"tr", NO) || !lines.count || lines.firstObject.mx[lang]) return;
+	if (!RLBool(@"tr", NO) || !lines.count || (!force && lines.firstObject.mx[lang])) return;
 	NSString *title = _title;
 	double duration = _duration;
 	RLTranslate(lines, _title, _artist, lang, ^NSString *{ return RLSeen(title, duration)[3]; }, ^(BOOL found) {

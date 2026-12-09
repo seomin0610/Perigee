@@ -260,6 +260,20 @@ static NSArray<NSString *> *RLTrOrder(NSString *lang, BOOL ai) {
 	return [lang isEqualToString:@"ko"] ? (ai ? @[ @"vibe", @"perigee", @"musixmatch" ] : @[ @"vibe", @"musixmatch" ]) : [lang isEqualToString:@"zh"] ? @[ @"netease", @"musixmatch" ] : @[ @"musixmatch" ];
 }
 
+NSString *RLTrLabel(NSString *source) {
+	return @{ @"vibe": @"NAVER VIBE", @"perigee": @"Perigee AI", @"musixmatch": @"Musixmatch", @"netease": @"NetEase" }[source] ?: source;
+}
+
+static NSString *RLTrPickKey(NSString *title, NSString *artist, NSString *lang) { return [NSString stringWithFormat:@"%@\n%@\n%@", title, artist, lang]; }
+
+NSString *RLTrPicked(NSString *title, NSString *artist, NSString *lang) { return [RLDefaults dictionaryForKey:@"rl.trPicks"][RLTrPickKey(title, artist, lang)]; }
+
+void RLTrPick(NSString *title, NSString *artist, NSString *lang, NSString *source) {
+	NSMutableDictionary *picks = [[RLDefaults dictionaryForKey:@"rl.trPicks"] mutableCopy] ?: [NSMutableDictionary dictionary];
+	picks[RLTrPickKey(title, artist, lang)] = source;
+	RLSet(@"trPicks", picks);
+}
+
 static NSArray *RLFill(NSArray<RLLine *> *lines, NSArray<NSString *> *sources, NSString *title, NSString *artist, NSString *lang) {
 	NSMutableArray *found = [NSMutableArray array];
 	for (NSUInteger i = 0; i < lines.count; i++) [found addObject:NSNull.null];
@@ -292,15 +306,16 @@ static NSUInteger RLCount(NSArray *found) {
 	return [found indexesOfObjectsPassingTest:^BOOL(id x, NSUInteger i, BOOL *stop) { return x != NSNull.null; }].count;
 }
 
-static BOOL RLApply(NSArray<RLLine *> *lines, NSArray *found, NSString *lang) {
+static BOOL RLApply(NSArray<RLLine *> *lines, NSArray *found, NSString *lang, BOOL own) {
 	BOOL changed = NO;
 	for (NSUInteger i = 0; i < lines.count; i++) {
 		RLLine *l = lines[i];
 		NSString *text = found[i] == NSNull.null ? @"" : found[i];
 		NSArray *old = l.mx[lang];
-		if (old && [[[old valueForKey:@"text"] componentsJoinedByString:@""] isEqualToString:text]) continue;
+		if (old && l.trOwn == own && [[[old valueForKey:@"text"] componentsJoinedByString:@""] isEqualToString:text]) continue;
 		if (!l.mx) l.mx = [NSMutableDictionary dictionary];
 		l.mx[lang] = text.length ? RLWords(text, l.start) : @[];
+		l.trOwn = own;
 		changed = YES;
 	}
 	return changed;
@@ -361,9 +376,11 @@ static void RLAskAI(NSArray<RLLine *> *lines, NSString *title, NSString *artist,
 		if (!map && (map = RLPerigeeFor(tid))) RLSaveMap(@"perigee", title, artist, @"ko", map);
 		if (!map.count) return;
 		dispatch_async(gQueue, ^{
-			NSArray *found = RLFill(lines, RLTrOrder(@"ko", YES), title, artist, @"ko");
+			NSString *pick = RLTrPicked(title, artist, @"ko");
+			if (pick && ![pick isEqualToString:@"perigee"]) return;
+			NSArray *found = RLFill(lines, pick ? @[ pick ] : RLTrOrder(@"ko", YES), title, artist, @"ko");
 			dispatch_async(dispatch_get_main_queue(), ^{
-				if (RLApply(lines, found, @"ko")) done(YES);
+				if (RLApply(lines, found, @"ko", pick != nil)) done(YES);
 			});
 		});
 	});
@@ -372,22 +389,44 @@ static void RLAskAI(NSArray<RLLine *> *lines, NSString *title, NSString *artist,
 void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, NSString *(^trackId)(void), void (^done)(BOOL found)) {
 	RLTrInit();
 	if (!lines.count || !title.length || !artist.length) { done(NO); return; }
-	BOOL ai = trackId && [lang isEqualToString:@"ko"];
+	NSString *pick = RLTrPicked(title, artist, lang);
+	BOOL ai = trackId && [lang isEqualToString:@"ko"] && (!pick || [pick isEqualToString:@"perigee"]);
 	dispatch_async(gQueue, ^{
-		NSArray *found = RLFill(lines, RLTrOrder(lang, ai), title, artist, lang);
-		BOOL ask = NO;
-		if (ai) {
+		NSArray *sources = pick ? ([pick isEqualToString:@"lyrics"] ? @[] : @[ pick ]) : RLTrOrder(lang, ai);
+		NSArray *found = RLFill(lines, sources, title, artist, lang);
+		BOOL ask = ai && pick;
+		if (ai && !pick) {
 			NSArray *vibe = RLFill(lines, @[ @"vibe" ], title, artist, lang);
 			for (NSUInteger i = 0; i < vibe.count; i++) ask |= lines[i].key.length && vibe[i] == NSNull.null;
 		}
 		dispatch_async(dispatch_get_main_queue(), ^{
 			BOOL had = lines.firstObject.mx[lang] != nil;
-			done((RLCount(found) || had) && RLApply(lines, found, lang));
+			done((RLCount(found) || had) && RLApply(lines, found, lang, pick && ![pick isEqualToString:@"lyrics"]));
 			if (ask && RLHasEnglish(lines)) RLAskAI(lines, title, artist, trackId, 0, done);
 		});
 	});
 }
 
+void RLTrProviders(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, NSString *trackId, void (^done)(NSArray<NSArray *> *items)) {
+	RLTrInit();
+	if (!lines.count || !title.length || !artist.length) { done(@[]); return; }
+	BOOL ai = [lang isEqualToString:@"ko"] && RLHasEnglish(lines);
+	NSUInteger own = 0;
+	for (RLLine *l in lines) own += [lang isEqualToString:@"en"] && l.tr.count;
+	dispatch_async(gQueue, ^{
+		NSMutableArray *items = [NSMutableArray array];
+		if (own) [items addObject:@[ @"lyrics", @(own) ]];
+		for (NSString *source in RLTrOrder(lang, ai)) {
+			if ([source isEqualToString:@"perigee"] && !RLMapFor(source, title, artist, lang, NO)) {
+				if (trackId.length) [items addObject:@[ source, @(-1) ]];
+				continue;
+			}
+			NSUInteger n = RLCount(RLFill(lines, @[ source ], title, artist, lang));
+			if (n) [items addObject:@[ source, @(n) ]];
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{ done(items); });
+	});
+}
 
 BOOL RLTranslateKeep(NSString *title, NSString *artist, NSString *trackId, NSString *dir) {
 	RLTrInit();

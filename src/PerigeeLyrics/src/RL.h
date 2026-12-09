@@ -20,7 +20,7 @@ static inline void RLSet(NSString *k, id v) { [RLDefaults setObject:v forKey:[@"
 @property (nonatomic, copy) NSArray<RLSyl *> *tr;
 @property (nonatomic) NSMutableDictionary<NSString *, NSArray<RLSyl *> *> *mx;
 @property (nonatomic, copy) NSString *key, *lang;
-@property (nonatomic) BOOL right;
+@property (nonatomic) BOOL right, trOwn;
 @end
 
 typedef NS_ENUM(NSInteger, RLStatus) { RLStatusIdle, RLStatusLoading, RLStatusOK, RLStatusMissing };
@@ -32,6 +32,10 @@ void RLPruneDisk(NSString *dir, NSUInteger max);
 NSString *RLLineKey(NSString *s);
 NSArray<RLSyl *> *RLWords(NSString *text, double t);
 void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, NSString *(^trackId)(void), void (^done)(BOOL found));
+NSString *RLTrLabel(NSString *source);
+NSString *RLTrPicked(NSString *title, NSString *artist, NSString *lang);
+void RLTrPick(NSString *title, NSString *artist, NSString *lang, NSString *source);
+void RLTrProviders(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, NSString *trackId, void (^done)(NSArray<NSArray *> *items));
 BOOL RLTranslateKeep(NSString *title, NSString *artist, NSString *trackId, NSString *dir);
 NSString *RLCacheBase(NSString *key);
 BOOL RLInLang(RLLine *l, NSString *lang);
@@ -48,7 +52,7 @@ static inline NSArray<RLSyl *> *RLTrFor(RLLine *l) {
 	if (!RLBool(@"tr", NO) || RLInLang(l, lang)) return nil;
 	// a TTML source's English translation vs. VIBE/Musixmatch/NetEase's
 	NSArray *api = [lang isEqualToString:@"en"] ? l.tr : nil, *own = l.mx[lang];
-	return own.count && !api.count ? own : api;
+	return l.trOwn || (own.count && !api.count) ? own : api;
 }
 void RLFetch(NSString *title, NSString *artist, NSString *isrc, double duration, BOOL flush, void (^done)(NSArray<RLLine *> *lines));
 void RLFetchKeep(NSString *title, NSString *artist, NSString *isrc, double duration, NSString *keep, dispatch_block_t settled);
@@ -129,6 +133,7 @@ BOOL RLDuetTick(NSArray<AVPlayer *> *players);
 - (void)refetch:(BOOL)flush;
 - (void)refresh;
 - (void)translate;
+- (void)translate:(BOOL)force;
 - (void)seek:(double)t;
 @end
 
