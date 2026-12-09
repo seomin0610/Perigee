@@ -10,6 +10,8 @@
 #import <dlfcn.h>
 #import <OSLog/OSLog.h>
 #import <os/log.h>
+#import <mach/mach.h>
+#import <stdatomic.h>
 
 static void TTLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 static void TTLog(NSString *fmt, ...) {
@@ -1289,7 +1291,108 @@ static void hook_viewWillAppear(UIViewController *self, SEL _cmd, BOOL animated)
 	});
 }
 
+#pragma mark - Hang report
+
+enum { kHangThreads = 64, kHangFrames = 24 };
+static _Atomic double gPong;
+static _Atomic bool gPinging, gHung;
+static _Atomic thread_t gMainThread;
+
+static BOOL TTReadable(uintptr_t a, void *out, size_t len) {
+	vm_size_t got;
+	return a && !vm_read_overwrite(mach_task_self(), (vm_address_t)a, len, (vm_address_t)out, &got) && got == len;
+}
+
+// runs with the thread suspended: no malloc, no locks
+static int TTStack(thread_t th, uintptr_t *out) {
+	arm_thread_state64_t st;
+	mach_msg_type_number_t n = ARM_THREAD_STATE64_COUNT;
+	if (thread_get_state(th, ARM_THREAD_STATE64, (thread_state_t)&st, &n)) return 0;
+	int k = 0;
+	out[k++] = (uintptr_t)arm_thread_state64_get_pc(st);
+	out[k++] = (uintptr_t)arm_thread_state64_get_lr(st);
+	uintptr_t fp = (uintptr_t)arm_thread_state64_get_fp(st), pair[2];
+	while (!(fp & 7) && k < kHangFrames && TTReadable(fp, pair, sizeof pair) && pair[1]) {
+		out[k++] = pair[1];
+		if (pair[0] <= fp) break;
+		fp = pair[0];
+	}
+	return k;
+}
+
+static void TTHang(double stuck) {
+	static uintptr_t frames[kHangThreads][kHangFrames];
+	static int counts[kHangThreads];
+	static char labels[kHangThreads][48];
+	static BOOL isMain[kHangThreads];
+	thread_act_array_t list;
+	mach_msg_type_number_t n;
+	if (task_threads(mach_task_self(), &list, &n)) return;
+	thread_t me = mach_thread_self(), main = atomic_load(&gMainThread);
+	int m = 0;
+	for (mach_msg_type_number_t i = 0; i < n; i++) {
+		if (list[i] != me && m < kHangThreads && !thread_suspend(list[i])) {
+			labels[m][0] = 0;
+			thread_identifier_info_data_t info;
+			mach_msg_type_number_t c = THREAD_IDENTIFIER_INFO_COUNT;
+			uintptr_t q = 0, probe[8];
+			if (!thread_info(list[i], THREAD_IDENTIFIER_INFO, (thread_info_t)&info, &c) && TTReadable((uintptr_t)info.dispatch_qaddr, &q, sizeof q) && TTReadable(q, probe, sizeof probe)) {
+				const char *l = dispatch_queue_get_label((__bridge dispatch_queue_t)(void *)q);
+				if (l) strlcpy(labels[m], l, sizeof labels[m]);
+			}
+			isMain[m] = list[i] == main;
+			counts[m] = TTStack(list[i], frames[m]);
+			thread_resume(list[i]);
+			m++;
+		}
+		mach_port_deallocate(mach_task_self(), list[i]);
+	}
+	mach_port_deallocate(mach_task_self(), me);
+	vm_deallocate(mach_task_self(), (vm_address_t)list, n * sizeof(thread_t));
+	TTLog(@"hang: main thread stuck %.1f s, %d threads", stuck, m);
+	for (int t = 0; t < m; t++) {
+		NSMutableString *line = [NSMutableString string];
+		for (int f = 0; f < counts[t]; f++) {
+			uintptr_t a = frames[t][f] & 0x0000000FFFFFFFFFULL;
+			Dl_info d;
+			if (dladdr((void *)a, &d) && d.dli_fname) {
+				const char *name = strrchr(d.dli_fname, '/');
+				[line appendFormat:@" %s+0x%lx", name ? name + 1 : d.dli_fname, (unsigned long)(a - (uintptr_t)d.dli_fbase)];
+				if (d.dli_sname) [line appendFormat:@"(%s)", d.dli_sname];
+			} else [line appendFormat:@" 0x%lx", (unsigned long)a];
+			if (f % 8 == 7 || f == counts[t] - 1) {
+				TTLog(@"hang: %d%@ %s:%@", t, isMain[t] ? @" MAIN" : @"", labels[t], line);
+				[line setString:@""];
+			}
+		}
+	}
+}
+
+static void TTWatchMain(void) {
+	static dispatch_source_t timer;
+	atomic_store(&gPong, CFAbsoluteTimeGetCurrent());
+	timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_queue_create("TidalCore.hang", DISPATCH_QUEUE_SERIAL));
+	dispatch_source_set_timer(timer, DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC, 100 * NSEC_PER_MSEC);
+	__block double last = CFAbsoluteTimeGetCurrent();
+	dispatch_source_set_event_handler(timer, ^{
+		double now = CFAbsoluteTimeGetCurrent();
+		if (now - last > 1.5) atomic_store(&gPong, now);
+		last = now;
+		double stuck = now - atomic_load(&gPong);
+		if (stuck > 3 && !atomic_exchange(&gHung, true)) TTHang(stuck);
+		if (!atomic_exchange(&gPinging, true))
+			dispatch_async(dispatch_get_main_queue(), ^{
+				if (!atomic_load(&gMainThread)) atomic_store(&gMainThread, mach_thread_self());
+				atomic_store(&gPong, CFAbsoluteTimeGetCurrent());
+				atomic_store(&gPinging, false);
+				atomic_store(&gHung, false);
+			});
+	});
+	dispatch_resume(timer);
+}
+
 __attribute__((constructor)) static void TTInit(void) {
+	TTWatchMain();
 	NSMutableDictionary *on = [NSMutableDictionary dictionary];
 	for (NSArray *t in TTTweaks()) on[t[0]] = @(TTOn(t) || ![t[5] boolValue]);
 	gLaunchOn = on;
