@@ -666,7 +666,7 @@ static double QSVirtual(const void *item) {
 	if (!b || b->item != item || atomic_load(&b->state) == QSDone) return NAN;
 	double now = QSNow(), back = atomic_load(&b->handoff);
 	if (!isnan(back) && now >= back) return NAN;
-	return MIN(b->tp, b->t + MAX(0.0, now - b->start));
+	return MIN(b->tp + b->shift, b->t + MAX(0.0, now - b->start));
 }
 
 static id (*orig_addPeriodic)(AVPlayer *, SEL, CMTime, dispatch_queue_t, void (^)(CMTime));
