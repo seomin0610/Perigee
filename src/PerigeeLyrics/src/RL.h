@@ -26,11 +26,13 @@ static inline void RLSet(NSString *k, id v) { [RLDefaults setObject:v forKey:[@"
 typedef NS_ENUM(NSInteger, RLStatus) { RLStatusIdle, RLStatusLoading, RLStatusOK, RLStatusMissing };
 
 NSInteger RLGet(NSString *url, NSDictionary *headers, NSTimeInterval timeout, NSData **out);
+NSInteger RLPost(NSString *url, NSDictionary *headers, NSData *body, NSTimeInterval timeout, NSData **out);
 NSString *RLEnc(NSString *s);
 void RLPruneDisk(NSString *dir, NSUInteger max);
 NSString *RLLineKey(NSString *s);
 NSArray<RLSyl *> *RLWords(NSString *text, double t);
-void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, void (^done)(BOOL found));
+void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, NSString *(^trackId)(void), void (^done)(BOOL found));
+NSString *RLCacheBase(NSString *key);
 BOOL RLInLang(RLLine *l, NSString *lang);
 
 #define kRLTrLangs (@[ @"ko", @"en", @"ja", @"zh", @"es", @"fr", @"de", @"pt", @"it", @"ru", @"vi", @"th", @"id", @"tr", @"tl", @"nl", @"pl", @"ar", @"hi" ])

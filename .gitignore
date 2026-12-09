@@ -4,5 +4,6 @@ packages/
 *.dylib
 *.deb
 src/PerigeeLyrics/src/SpicyKey.h
+src/PerigeeLyrics/src/ServerKey.h
 .env
 src/HeadphoneEQ/models.json

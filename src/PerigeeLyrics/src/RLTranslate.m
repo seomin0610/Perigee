@@ -1,4 +1,5 @@
 #import "RL.h"
+#import "ServerKey.h"
 
 // Musixmatch answers an anonymous token, which is kept: asking token.get too often gets a captcha.
 
@@ -197,53 +198,186 @@ static NSArray<NSString *> *RLCut(NSString *text, double ratio) {
 	return @[ [[text substringToIndex:at] stringByTrimmingCharactersInSet:ws], [[text substringFromIndex:from] stringByTrimmingCharactersInSet:ws] ];
 }
 
-void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, void (^done)(BOOL found)) {
-	static NSCache *cache;
-	static dispatch_queue_t queue;
+static NSCache *gMaps;
+static dispatch_queue_t gQueue;
+
+static void RLTrInit(void) {
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
-		cache = [NSCache new];
-		queue = dispatch_queue_create("rl.translate", DISPATCH_QUEUE_SERIAL);
+		gMaps = [NSCache new];
+		gQueue = dispatch_queue_create("rl.translate", DISPATCH_QUEUE_SERIAL);
 	});
-	if (!lines.count || !title.length || !artist.length) { done(NO); return; }
-	dispatch_async(queue, ^{
-		// Each source fills only the lines the ones before it left empty. A source line two lyric lines split
-		// ("I feel good" / "I feel nice") is cut in two.
-		NSMutableArray *found = [NSMutableArray array];
-		for (NSUInteger i = 0; i < lines.count; i++) [found addObject:NSNull.null];
-		BOOL any = NO;
-		NSArray *sources = [lang isEqualToString:@"ko"] ? @[ @"vibe", @"musixmatch" ] : [lang isEqualToString:@"zh"] ? @[ @"netease", @"musixmatch" ] : @[ @"musixmatch" ];
-		for (NSString *source in sources) {
-			if (![found containsObject:NSNull.null]) break;
-			NSString *key = [NSString stringWithFormat:@"%@\n%@\n%@\n%@", source, title, artist, lang];
-			NSArray *map = [cache objectForKey:key] ?: [source isEqualToString:@"vibe"] ? RLVibeFor(title, artist) : [source isEqualToString:@"netease"] ? RLNetEaseFor(title, artist) : RLMusixmatchFor(title, artist, lang);
-			if (!map) continue;
-			[cache setObject:map forKey:key];
-			for (NSUInteger i = 0; i < lines.count && map.count; i++) {
-				if (found[i] != NSNull.null || !lines[i].key.length) continue;
-				NSString *text = RLMatch(lines[i].key, map, NO);
-				if (text) found[i] = text, any = YES;
-			}
-			for (NSUInteger i = 0; i + 1 < lines.count && map.count; i++) {
-				if (found[i] != NSNull.null || found[i + 1] != NSNull.null || !lines[i].key.length || !lines[i + 1].key.length) continue;
-				NSString *text = RLMatch([lines[i].key stringByAppendingString:lines[i + 1].key], map, NO);
-				if (text.length < 2) continue;
-				NSArray<NSString *> *two = RLCut(text, (double)lines[i].key.length / (lines[i].key.length + lines[i + 1].key.length));
-				found[i] = two[0], found[i + 1] = two[1], any = YES;
-			}
-			for (NSUInteger i = 0; i < lines.count && map.count; i++) {
-				if (found[i] != NSNull.null || !lines[i].key.length) continue;
-				NSString *text = RLMatch(lines[i].key, map, YES);
-				if (text) found[i] = text, any = YES;
-			}
+}
+
+static NSString *RLMapKey(NSString *source, NSString *title, NSString *artist, NSString *lang) {
+	return [NSString stringWithFormat:@"%@\n%@\n%@\n%@", source, title, artist, lang];
+}
+
+static NSArray *RLReadMap(NSString *file) {
+	NSData *d = file ? [NSData dataWithContentsOfFile:file] : nil;
+	NSArray *map = RLAs(d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil, NSArray.class);
+	for (id pair in map)
+		if (![RLAs(pair, NSArray.class) count] || [pair count] != 2 || !RLAs(pair[0], NSString.class) || !RLAs(pair[1], NSString.class)) return nil;
+	if (map.count) [NSFileManager.defaultManager setAttributes:@{ NSFileModificationDate: NSDate.date } ofItemAtPath:file error:nil];
+	return map.count ? map : nil;
+}
+
+static void RLWriteMap(NSArray *map, NSString *file) {
+	[NSFileManager.defaultManager createDirectoryAtPath:file.stringByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+	[[NSJSONSerialization dataWithJSONObject:map options:0 error:nil] writeToFile:file atomically:YES];
+}
+
+static void RLSaveMap(NSString *source, NSString *title, NSString *artist, NSString *lang, NSArray *map) {
+	NSString *key = RLMapKey(source, title, artist, lang);
+	[gMaps setObject:map forKey:key];
+	if (!map.count) return;
+	RLWriteMap(map, [RLCacheBase(key) stringByAppendingPathExtension:@"tr"]);
+}
+
+static NSArray *RLMapFor(NSString *source, NSString *title, NSString *artist, NSString *lang, BOOL fetch) {
+	NSString *key = RLMapKey(source, title, artist, lang);
+	NSArray *map = [gMaps objectForKey:key];
+	if (map) return map;
+	map = RLReadMap([RLCacheBase(key) stringByAppendingPathExtension:@"tr"]);
+	if (map) {
+		[gMaps setObject:map forKey:key];
+		return map;
+	}
+	if (!fetch || [source isEqualToString:@"perigee"]) return nil;
+	map = [source isEqualToString:@"vibe"] ? RLVibeFor(title, artist) : [source isEqualToString:@"netease"] ? RLNetEaseFor(title, artist) : RLMusixmatchFor(title, artist, lang);
+	if (map) RLSaveMap(source, title, artist, lang, map);
+	return map;
+}
+
+static NSArray<NSString *> *RLTrOrder(NSString *lang, BOOL ai) {
+	return [lang isEqualToString:@"ko"] ? (ai ? @[ @"vibe", @"perigee", @"musixmatch" ] : @[ @"vibe", @"musixmatch" ]) : [lang isEqualToString:@"zh"] ? @[ @"netease", @"musixmatch" ] : @[ @"musixmatch" ];
+}
+
+static NSArray *RLFill(NSArray<RLLine *> *lines, NSArray<NSString *> *sources, NSString *title, NSString *artist, NSString *lang) {
+	NSMutableArray *found = [NSMutableArray array];
+	for (NSUInteger i = 0; i < lines.count; i++) [found addObject:NSNull.null];
+	for (NSString *source in sources) {
+		if (![found containsObject:NSNull.null]) break;
+		NSArray *map = RLMapFor(source, title, artist, lang, YES);
+		if (!map) continue;
+		for (NSUInteger i = 0; i < lines.count && map.count; i++) {
+			if (found[i] != NSNull.null || !lines[i].key.length) continue;
+			NSString *text = RLMatch(lines[i].key, map, NO);
+			if (text) found[i] = text;
 		}
-		dispatch_async(dispatch_get_main_queue(), ^{
-			if (!any) { done(NO); return; }
-			[lines enumerateObjectsUsingBlock:^(RLLine *l, NSUInteger i, BOOL *stop) {
-				if (!l.mx) l.mx = [NSMutableDictionary dictionary];
-				l.mx[lang] = found[i] == NSNull.null ? @[] : RLWords(found[i], l.start);
-			}];
-			done(YES);
+		for (NSUInteger i = 0; i + 1 < lines.count && map.count; i++) {
+			if (found[i] != NSNull.null || found[i + 1] != NSNull.null || !lines[i].key.length || !lines[i + 1].key.length) continue;
+			NSString *text = RLMatch([lines[i].key stringByAppendingString:lines[i + 1].key], map, NO);
+			if (text.length < 2) continue;
+			NSArray<NSString *> *two = RLCut(text, (double)lines[i].key.length / (lines[i].key.length + lines[i + 1].key.length));
+			found[i] = two[0], found[i + 1] = two[1];
+		}
+		for (NSUInteger i = 0; i < lines.count && map.count; i++) {
+			if (found[i] != NSNull.null || !lines[i].key.length) continue;
+			NSString *text = RLMatch(lines[i].key, map, YES);
+			if (text) found[i] = text;
+		}
+	}
+	return found;
+}
+
+static NSUInteger RLCount(NSArray *found) {
+	return [found indexesOfObjectsPassingTest:^BOOL(id x, NSUInteger i, BOOL *stop) { return x != NSNull.null; }].count;
+}
+
+static BOOL RLApply(NSArray<RLLine *> *lines, NSArray *found, NSString *lang) {
+	BOOL changed = NO;
+	for (NSUInteger i = 0; i < lines.count; i++) {
+		RLLine *l = lines[i];
+		NSString *text = found[i] == NSNull.null ? @"" : found[i];
+		NSArray *old = l.mx[lang];
+		if (old && [[[old valueForKey:@"text"] componentsJoinedByString:@""] isEqualToString:text]) continue;
+		if (!l.mx) l.mx = [NSMutableDictionary dictionary];
+		l.mx[lang] = text.length ? RLWords(text, l.start) : @[];
+		changed = YES;
+	}
+	return changed;
+}
+
+static NSString *const kRLAI = @"https://perigee.waterwave.space/api/krTranslate";
+
+static NSString *RLServerKey(void) {
+#ifdef RL_SERVER_BLOB
+	static const unsigned char blob[] = RL_SERVER_BLOB;
+	char out[sizeof blob + 1];
+	for (size_t i = 0; i < sizeof blob; i++) out[i] = (char)(blob[i] ^ ((0x5B + 7 * i) & 0xFF));
+	out[sizeof blob] = 0;
+	return @(out);
+#else
+	return @"";
+#endif
+}
+
+// Cloudflare cuts at 100 s while the server keeps translating, so the same request goes again
+static NSArray<NSArray<NSString *> *> *RLPerigeeFor(NSString *trackId) {
+	NSData *body = [NSJSONSerialization dataWithJSONObject:@{ @"trackId": trackId } options:0 error:nil];
+	for (int attempt = 0; attempt < 4; attempt++) {
+		NSData *d;
+		NSInteger st = RLPost(kRLAI, @{ @"Content-Type": @"application/json", @"Authorization": [@"Bearer " stringByAppendingString:RLServerKey()] }, body, 100, &d);
+		NSDictionary *j = RLAs(d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil, NSDictionary.class);
+		if (st == 200) {
+			NSMutableArray *map = [NSMutableArray array];
+			for (id item in RLAs(j[@"lines"], NSArray.class)) {
+				NSDictionary *e = RLAs(item, NSDictionary.class);
+				NSString *from = RLAs(e[@"en"], NSString.class) ?: @"", *to = [RLAs(e[@"ko"], NSString.class) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+				if (RLLineKey(from).length && to.length && ![RLLineKey(to) isEqualToString:RLLineKey(from)]) [map addObject:@[ RLLineKey(from), to ]];
+			}
+			RLLog(@"perigee ai: %lu ko lines for %@ (%@%@)", (unsigned long)map.count, trackId, j[@"source"], [j[@"cached"] boolValue] ? @", cached" : @"");
+			return map;
+		}
+		RLLog(@"perigee ai: %ld %@ for %@", (long)st, j[@"error"] ?: @"", trackId);
+		if (st == 404 || st == 422) return @[];
+		if (st && st != 502 && st != 504 && st != 524) return nil;
+	}
+	return nil;
+}
+
+static BOOL RLHasEnglish(NSArray<RLLine *> *lines) {
+	NSUInteger en = 0;
+	for (RLLine *l in lines) en += l.key.length && RLInLang(l, @"en");
+	return en >= 2;
+}
+
+static void RLAskAI(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *(^trackId)(void), int tries, void (^done)(BOOL found)) {
+	NSString *tid = trackId() ?: @"";
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		NSArray *map = RLMapFor(@"perigee", title, artist, @"ko", NO);
+		if (!map && !tid.length) {
+			if (tries < 3) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ RLAskAI(lines, title, artist, trackId, tries + 1, done); });
+			return;
+		}
+		if (!map && (map = RLPerigeeFor(tid))) RLSaveMap(@"perigee", title, artist, @"ko", map);
+		if (!map.count) return;
+		dispatch_async(gQueue, ^{
+			NSArray *found = RLFill(lines, RLTrOrder(@"ko", YES), title, artist, @"ko");
+			dispatch_async(dispatch_get_main_queue(), ^{
+				if (RLApply(lines, found, @"ko")) done(YES);
+			});
 		});
 	});
 }
+
+void RLTranslate(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, NSString *(^trackId)(void), void (^done)(BOOL found)) {
+	RLTrInit();
+	if (!lines.count || !title.length || !artist.length) { done(NO); return; }
+	BOOL ai = trackId && [lang isEqualToString:@"ko"];
+	dispatch_async(gQueue, ^{
+		NSArray *found = RLFill(lines, RLTrOrder(lang, ai), title, artist, lang);
+		BOOL ask = NO;
+		if (ai) {
+			NSArray *vibe = RLFill(lines, @[ @"vibe" ], title, artist, lang);
+			for (NSUInteger i = 0; i < vibe.count; i++) ask |= lines[i].key.length && vibe[i] == NSNull.null;
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			BOOL had = lines.firstObject.mx[lang] != nil;
+			done((RLCount(found) || had) && RLApply(lines, found, lang));
+			if (ask && RLHasEnglish(lines)) RLAskAI(lines, title, artist, trackId, 0, done);
+		});
+	});
+}
+

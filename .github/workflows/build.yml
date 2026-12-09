@@ -37,6 +37,7 @@ jobs:
       - name: Build
         env:
           SPICY_KEY: ${{ secrets.SPICY_KEY }}
+          PERIGEE_KEY: ${{ secrets.PERIGEE_KEY }}
           TT_BUILD: ${{ github.ref_type == 'tag' && github.ref_name || '' }} # empty: build-all.sh uses git describe
         run: ./build-all.sh tidal.ipa
 

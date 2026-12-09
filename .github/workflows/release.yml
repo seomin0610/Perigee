@@ -35,6 +35,7 @@ jobs:
       - name: Build
         env:
           SPICY_KEY: ${{ secrets.SPICY_KEY }}
+          PERIGEE_KEY: ${{ secrets.PERIGEE_KEY }}
           TT_BUILD: ${{ github.ref_name }}
         run: ./build-all.sh tidal.ipa
 

@@ -68,7 +68,7 @@ static UIViewController *RLTopVC(void) {
 			   @{ @"type": @"choice", @"key": @"rl.trPos", @"default": @0, @"title": RLL(@"Translation Position", @"번역 위치"), @"options": @[ @[ @0, RLL(@"Below Lyrics", @"가사 아래") ], @[ @1, RLL(@"Above Lyrics", @"가사 위") ] ], @"visible": trOn,
 			      @"set": ^(id v) { RLSettingsChanged(@"trPos"); } },
 		   ],
-		   @"footer": RLL(@"Translations: Musixmatch, NAVER VIBE, NetEase", @"번역: Musixmatch, NAVER VIBE, NetEase") },
+		   @"footer": RLL(@"Translations: Musixmatch, NAVER VIBE, NetEase, Perigee AI (English songs to Korean)", @"번역: Musixmatch, NAVER VIBE, NetEase, Perigee AI (영어 노래의 한국어 번역)") },
 		@{ @"header": @"Spicy Lyrics", @"items": @[
 			   @{ @"type": @"text", @"key": @"rl.spicyKey", @"title": RLL(@"Spicy Lyrics Key", @"Spicy Lyrics 키"), @"placeholder": @"sl_pk_…", @"secure": @YES,
 			      @"set": ^(id v) {

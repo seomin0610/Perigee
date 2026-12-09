@@ -210,7 +210,9 @@ static void RLOfflineButton(NSString *title, NSString *artist, double duration);
 	NSArray<RLLine *> *lines = self.lines;
 	NSString *lang = RLTrLang();
 	if (!RLBool(@"tr", NO) || !lines.count || lines.firstObject.mx[lang]) return;
-	RLTranslate(lines, _title, _artist, lang, ^(BOOL found) {
+	NSString *title = _title;
+	double duration = _duration;
+	RLTranslate(lines, _title, _artist, lang, ^NSString *{ return RLSeen(title, duration)[3]; }, ^(BOOL found) {
 		if (found && lines == self.lines) [gLyricsView retranslate];
 	});
 }

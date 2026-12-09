@@ -231,6 +231,7 @@ static NSInteger RLSend(NSString *url, NSDictionary *headers, NSData *post, NSTi
 }
 
 NSInteger RLGet(NSString *url, NSDictionary *headers, NSTimeInterval timeout, NSData **out) { return RLSend(url, headers, nil, timeout, out); }
+NSInteger RLPost(NSString *url, NSDictionary *headers, NSData *body, NSTimeInterval timeout, NSData **out) { return RLSend(url, headers, body, timeout, out); }
 
 NSString *RLEnc(NSString *s) {
 	static NSCharacterSet *ok;
@@ -269,6 +270,8 @@ static NSString *RLDiskPath(NSString *key) {
 	for (int i = 0; i < 16; i++) [name appendFormat:@"%02x", h[i]];
 	return [dir stringByAppendingPathComponent:name];
 }
+
+NSString *RLCacheBase(NSString *key) { return RLDiskPath(key); }
 
 #define kRLSources (@[ @"spicy", @"unison", @"binilyrics", @"betterlyrics", @"youlyplus", @"paxsenix", @"lrclib", @"kugou", @"musixmatch" ])
 
