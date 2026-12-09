@@ -842,11 +842,14 @@ static void hook_shakeState(id self, SEL _cmd, int state) {
 __attribute__((constructor)) static void RLInit(void) {
 	if (RLCoreOff()) return RLLog(@"turned off in TidalCore's settings");
 	gPlayers = [NSHashTable weakObjectsHashTable];
-	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerRateDidChangeNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerRateDidChangeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
 		AVPlayer *p = n.object;
-		if (![p isKindOfClass:AVPlayer.class] || [gPlayers containsObject:p]) return;
-		[gPlayers addObject:p];
-		RLLog(@"player %@ %p muted %d size %@ at %.1f", p.class, p, p.muted, NSStringFromCGSize(p.currentItem.presentationSize), CMTimeGetSeconds(p.currentTime));
+		if (![p isKindOfClass:AVPlayer.class]) return;
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if ([gPlayers containsObject:p]) return;
+			[gPlayers addObject:p];
+			RLLog(@"player %@ %p muted %d size %@ at %.1f", p.class, p, p.muted, NSStringFromCGSize(p.currentItem.presentationSize), CMTimeGetSeconds(p.currentTime));
+		});
 	}];
 	[NSTimer scheduledTimerWithTimeInterval:2 repeats:YES block:^(NSTimer *t) {
 		if (RLDuetTick(gPlayers.allObjects)) [gLyricsView rebuild];
