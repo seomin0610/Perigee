@@ -129,6 +129,8 @@ BOOL RLDuetTick(NSArray<AVPlayer *> *players);
 - (void)seek:(double)t;
 @end
 
+UIView *RLPlayerView(void);
+
 @interface RLLyricsView : UIView
 @property (nonatomic, weak, readonly) UIScrollView *tidal;
 + (instancetype)attachTo:(UIScrollView *)tidal;

@@ -240,6 +240,8 @@ static __weak UIViewController *gLegacy;
 static __weak id gBridge;
 static NSTimer *gPoll;
 
+UIView *RLPlayerView(void) { return gHost.viewIfLoaded; }
+
 static void *RLIvar(id obj, const char *name) {
 	Ivar iv = obj ? class_getInstanceVariable(object_getClass(obj), name) : NULL;
 	return iv ? (char *)(__bridge void *)obj + ivar_getOffset(iv) : NULL;

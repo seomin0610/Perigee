@@ -1152,10 +1152,32 @@ static RLLyricsView *gCache;
 	}
 }
 
+static void RLControlsTop(CALayer *layer, CALayer *root, id skip, CGFloat h, CGFloat *top, int depth) {
+	if (depth > 16) return;
+	for (CALayer *l in layer.sublayers) {
+		if (l.hidden || l.opacity < 0.05 || l == root || l.delegate == skip) continue;
+		if (l.contents) {
+			CGRect r = [l convertRect:l.bounds toLayer:root];
+			if (r.size.height >= 10 && r.size.height <= 120 && r.size.width >= 10 && CGRectGetMinY(r) > h * 0.45 && CGRectGetMinY(r) < h) *top = MIN(*top, CGRectGetMinY(r));
+		}
+		RLControlsTop(l, root, skip, h, top, depth + 1);
+	}
+}
+
+- (CGFloat)controlsTop {
+	CGFloat h = self.bounds.size.height, top = h + 100;
+	UIView *hv = RLPlayerView();
+	if (hv) RLControlsTop(hv.layer, self.layer, self.tidal, h, &top, 0);
+	static CGFloat last;
+	if (fabs(top - last) > 1) last = top, RLLog(@"controls top %.0f of %.0f", top, h);
+	return top;
+}
+
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
 	// TIDAL's SwiftUI controls aren't UIViews above us, so only claim touches between the mask's fades
 	CGFloat h = self.bounds.size.height;
 	if (point.y < [_fade.locations[1] doubleValue] * h || point.y > [_fade.locations[2] doubleValue] * h) return nil;
+	if (point.y > [self controlsTop] - 32) return nil;
 	if (_stage) return _credit && CGRectContainsPoint(_credit.frame, point) ? [super hitTest:point withEvent:event] : nil;
 	UIView *hit = [super hitTest:point withEvent:event];
 	if (!hit || _scroll.isDecelerating) return hit;
