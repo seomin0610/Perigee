@@ -41,6 +41,7 @@ static UIViewController *RLTopVC(void) {
 			   sw(@"blurInactive", @"Blur Inactive", @"비활성 줄 흐리게", YES),
 			   sw(@"dots", @"Dots During Instrumental Breaks", @"간주 중 점 표시", YES),
 			   sw(@"brackets", @"Bracketed Ad-libs & Duets", @"괄호 속 애드리브와 듀엣 분리", YES),
+			   sw(@"dimSub", @"Dim Translations & Background Vocals", @"번역과 배경 보컬 어둡게", YES),
 			   sw(@"duetVoice", @"Split Duets by Voice", @"목소리로 듀엣 나누기", YES),
 			   sw(@"rise", @"Rising Words (Syllable style)", @"단어 떠오름 효과 (음절 스타일)", YES),
 			   sw(@"realStars", @"Real Constellations (Constellations style)", @"실제 별자리 (별자리 스타일)", YES),

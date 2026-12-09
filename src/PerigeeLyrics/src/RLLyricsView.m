@@ -488,7 +488,7 @@ static UIViewPropertyAnimator *RLEase(NSTimeInterval d, void (^animations)(void)
 	RLBlock *_main, *_bgBlock, *_trBlock;
 	UIView *_mainBox, *_bgBox, *_trBox;
 	NSArray<RLSyl *> *_tr;
-	CGFloat _bgH, _trH, _trPad, _size, _blur;
+	CGFloat _bgH, _trH, _trPad, _size, _blur, _sub;
 	BOOL _above;
 }
 
@@ -498,6 +498,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 	if ((self = [super initWithFrame:CGRectZero])) {
 		_line = line;
 		_size = size;
+		_sub = RLBool(@"dimSub", YES) ? 0.6 : 1;
 		BOOL rise = RLBool(@"rise", YES);
 		_above = RLNum(@"trPos", 0) > 0;
 		_mainBox = [[UIView alloc] init];
@@ -533,6 +534,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 	_trBox.userInteractionEnabled = NO;
 	_trBlock = [[RLBlock alloc] initWithSyls:_tr font:RLLyricFont(RLFontTr, trSize) width:width right:_line.right in:_trBox y:0 rise:0];
 	_trBox.frame = CGRectMake(0, 0, width, _trBlock.height);
+	_trBox.alpha = _sub;
 	[self addSubview:_trBox];
 	_trH = _trPad + _trBlock.height;
 }
@@ -570,7 +572,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 	box.alpha = 0;
 	RLEase(0.5, ^{
 		[self placeBoxes];
-		box.alpha = 1;
+		box.alpha = self->_sub;
 	});
 	return YES;
 }
@@ -613,7 +615,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 	if (!active) { [_main fadeOut]; [_bgBlock fadeOut]; [_trBlock fadeOut]; }
 	UIView *bg = _bgBox;
 	if (bg || _trBox) RLEase(0.5, ^{
-		bg.alpha = active;
+		bg.alpha = active ? self->_sub : 0;
 		[self placeBoxes];
 	});
 }
@@ -871,6 +873,7 @@ static double RLSmooth(double p) {
 	[self toggle:@"blurInactive" title:RLL(@"Blur Inactive", @"비활성 줄 흐리게") def:YES];
 	[self toggle:@"dots" title:RLL(@"Dots During Instrumental Breaks", @"간주 중 점 표시") def:YES];
 	[self toggle:@"brackets" title:RLL(@"Bracketed Ad-libs & Duets", @"괄호 속 애드리브와 듀엣 분리") def:YES];
+	[self toggle:@"dimSub" title:RLL(@"Dim Translations & Background Vocals", @"번역과 배경 보컬 어둡게") def:YES];
 	[self toggle:@"duetVoice" title:RLL(@"Split Duets by Voice", @"목소리로 듀엣 나누기") def:YES];
 	[self toggle:@"rise" title:RLL(@"Rising Words (Syllable style)", @"단어 떠오름 효과 (음절 스타일)") def:YES];
 	[self toggle:@"realStars" title:RLL(@"Real Constellations (Constellations style)", @"실제 별자리 (별자리 스타일)") def:YES];

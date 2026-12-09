@@ -363,8 +363,9 @@ void RLSettingsChanged(NSString *key) {
 	if ([key isEqualToString:@"romanize"]) [RLStore.shared refresh];
 	else if ([key isEqualToString:@"brackets"] || [key isEqualToString:@"duetVoice"]) { RLClearCache(); [RLStore.shared refresh]; }
 	else if ([key isEqualToString:@"spicyKey"]) [RLStore.shared refetch:YES];
-	else if ([key hasPrefix:@"font"] || [key isEqualToString:@"kern"] || [key isEqualToString:@"lineGap"] || [key isEqualToString:@"rise"] || [key isEqualToString:@"style"] || [key isEqualToString:@"realStars"] || [key isEqualToString:@"trPos"]) [gLyricsView rebuild];
+	else if ([key hasPrefix:@"font"] || [key isEqualToString:@"kern"] || [key isEqualToString:@"lineGap"] || [key isEqualToString:@"rise"] || [key isEqualToString:@"style"] || [key isEqualToString:@"realStars"] || [key isEqualToString:@"trPos"] || [key isEqualToString:@"dimSub"]) [gLyricsView rebuild];
 	else if ([key isEqualToString:@"tr"] || [key isEqualToString:@"trLang"]) { [gLyricsView retranslate]; [RLStore.shared translate]; }
+	else if ([key isEqualToString:@"trPick"]) [RLStore.shared translate:YES];
 	else if ([key isEqualToString:@"enabled"]) RLSync();
 	else if ([key isEqualToString:@"backdrop"]) RLSyncBackdrop();
 	else if ([key isEqualToString:@"animCover"]) { RLCoverSetting(); RLSyncBackdrop(); }
