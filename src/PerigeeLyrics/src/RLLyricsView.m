@@ -1299,7 +1299,8 @@ static void RLControlsTop(CALayer *layer, CALayer *root, id skip, CGFloat h, CGF
 		_credit.frame = (CGRect){ CGPointMake(_credit.frame.origin.x, y), _credit.frame.size };
 		y += _credit.frame.size.height;
 	}
-	_scroll.contentSize = CGSizeMake(_builtSize.width, MAX(_builtSize.height, y + MAX(_insets.bottom + 120, _tidalPad - 40) - (_credit ? 36 : 0)));
+	CGFloat pad = MAX(_insets.bottom + 120, _tidalPad - 40) - (!_credit ? 0 : _tidalPad > 300 ? 80 : 36);
+	_scroll.contentSize = CGSizeMake(_builtSize.width, MAX(_builtSize.height, y + pad));
 }
 
 - (void)scrollToFocus:(BOOL)animated bounce:(BOOL)bounce {
