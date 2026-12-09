@@ -47,7 +47,7 @@ static UIColor *LTTint(void) {
 }
 
 static BOOL gFold = YES;
-static NSInteger gLayout = 3;
+static NSInteger gLayout = 2;
 
 static __weak UIScrollView *gScroll;
 static const CGFloat kDown = 20;
@@ -502,7 +502,7 @@ __attribute__((visibility("default"))) BOOL LTHomeTouch(UITouch *touch) {
 	NSMutableArray *tints = [NSMutableArray array];
 	for (NSArray *t in LTTints()) [tints addObject:@[ t[0], LTL(t[1], t[2]) ]];
 	return @[
-		@{ @"items": @[ @{ @"type": @"choice", @"key": kLayout, @"default": @3, @"title": LTL(@"Layout", @"배치"),
+		@{ @"items": @[ @{ @"type": @"choice", @"key": kLayout, @"default": @2, @"title": LTL(@"Layout", @"배치"),
 		                   @"options": @[
 			                   @[ @3, LTL(@"3", @"3개"), LTL(@"Tab bar, search and player apart", @"탭 바, 검색, 재생 바 따로") ],
 			                   @[ @2, LTL(@"2", @"2개"), LTL(@"Search at the right end of the tab bar", @"검색을 탭 바 오른쪽 끝으로") ],
@@ -584,8 +584,8 @@ __attribute__((constructor)) static void LTInit(void) {
 		return;
 	}
 	gFold = [LTPref(kFold, @YES) boolValue];
-	gLayout = [LTPref(kLayout, @3) integerValue] == 2 ? 2 : 3;
-	if (gLayout != [LTPref(kLayout, @3) integerValue]) [NSUserDefaults.standardUserDefaults removeObjectForKey:kLayout];
+	gLayout = [LTPref(kLayout, @2) integerValue] == 3 ? 3 : 2;
+	if (gLayout != [LTPref(kLayout, @2) integerValue]) [NSUserDefaults.standardUserDefaults removeObjectForKey:kLayout];
 	Class glass = objc_getClass("_TtC4WiMP15GlassTabBarView"), tabs = objc_getClass("_TtC4WiMP16CustomTabBarView");
 	if (!glass || !tabs) { LTLog(@"TIDAL classes missing (glass %@, tabs %@)", glass, tabs); return; }
 	LTHook(glass, @selector(viewDidLayoutSubviews), (IMP)hook_glassLayout, (IMP *)&orig_glassLayout);
