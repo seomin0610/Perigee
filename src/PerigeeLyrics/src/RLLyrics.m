@@ -11,26 +11,8 @@
 
 static id RLAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 
-static NSMutableArray<NSString *> *gLog;
-
 void RLLogLine(NSString *line) {
 	os_log(OS_LOG_DEFAULT, "[PerigeeLyrics] %{public}@", line);
-	static NSDateFormatter *f;
-	static dispatch_once_t once;
-	dispatch_once(&once, ^{
-		gLog = [NSMutableArray array];
-		f = [NSDateFormatter new];
-		f.dateFormat = @"HH:mm:ss";
-	});
-	@synchronized(gLog) {
-		[gLog addObject:[NSString stringWithFormat:@"%@ %@", [f stringFromDate:NSDate.date], line]];
-		if (gLog.count > 60) [gLog removeObjectAtIndex:0];
-	}
-}
-
-NSArray<NSString *> *RLLogLines(void) {
-	if (!gLog) return @[];
-	@synchronized(gLog) { return [gLog copy]; }
 }
 
 NSString *RLCollapse(NSString *s) {

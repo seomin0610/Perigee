@@ -946,20 +946,6 @@ static double RLSmooth(double p) {
 	hint.textColor = UIColor.secondaryLabelColor;
 	[_stack addArrangedSubview:hint];
 
-	UILabel *logTitle = [UILabel new];
-	logTitle.text = RLL(@"Recent log", @"최근 로그");
-	logTitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
-	logTitle.textColor = UIColor.secondaryLabelColor;
-	[_stack addArrangedSubview:logTitle];
-	UITextView *log = [UITextView new];
-	log.editable = NO;
-	log.scrollEnabled = NO;
-	log.font = [UIFont monospacedSystemFontOfSize:10 weight:UIFontWeightRegular];
-	log.backgroundColor = UIColor.tertiarySystemFillColor;
-	log.layer.cornerRadius = 8;
-	log.text = [[[RLLogLines() reverseObjectEnumerator] allObjects] componentsJoinedByString:@"\n"] ?: @"";
-	[_stack addArrangedSubview:log];
-
 	UIButtonConfiguration *cc = [UIButtonConfiguration plainButtonConfiguration];
 	cc.title = RLL(@"Based on Radiant Lyrics (radiant-lyrics.org) by meowarex", @"meowarex의 Radiant Lyrics (radiant-lyrics.org) 기반");
 	cc.contentInsets = NSDirectionalEdgeInsetsZero;

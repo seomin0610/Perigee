@@ -2,7 +2,6 @@
 
 #define RLLog(fmt, ...) RLLogLine([NSString stringWithFormat:fmt, ##__VA_ARGS__])
 void RLLogLine(NSString *line);
-NSArray<NSString *> *RLLogLines(void);
 
 #define RLDefaults [NSUserDefaults standardUserDefaults]
 static inline BOOL RLBool(NSString *k, BOOL d) { id v = [RLDefaults objectForKey:[@"rl." stringByAppendingString:k]]; return v ? [v boolValue] : d; }
