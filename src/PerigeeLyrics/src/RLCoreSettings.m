@@ -12,20 +12,12 @@ static UIViewController *RLTopVC(void) {
 	return nil;
 }
 
-static NSArray *RLPresets(NSArray<NSNumber *> *values, NSString *(^name)(double)) {
-	NSMutableArray *out = [NSMutableArray array];
-	for (NSNumber *v in values) [out addObject:@[ v, name(v.doubleValue) ]];
-	return out;
-}
-
 @interface RLSettings : NSObject
 @end
 
 @implementation RLSettings
 + (NSArray *)ttSections {
 	NSString *(^pct)(double) = ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v * 100]; };
-	NSMutableArray<NSNumber *> *offsets = [NSMutableArray array];
-	for (int ms = -1000; ms <= 1000; ms += 50) [offsets addObject:@(ms)];
 	NSLocale *names = [NSLocale localeWithLocaleIdentifier:RLL(@"en", @"ko")];
 	NSMutableArray *trLangs = [NSMutableArray array];
 	for (NSString *code in kRLTrLangs) [trLangs addObject:@[ code, [names localizedStringForLanguageCode:code] ?: code ]];
@@ -53,11 +45,13 @@ static NSArray *RLPresets(NSArray<NSNumber *> *values, NSString *(^name)(double)
 			   sw(@"rise", @"Rising Words (Syllable style)", @"단어 떠오름 효과 (음절 스타일)", YES),
 			   sw(@"realStars", @"Real Constellations (Constellations style)", @"실제 별자리 (별자리 스타일)", YES),
 			   sw(@"bounce", @"Staggered Scroll", @"줄이 하나씩 따라오는 스크롤", YES),
-			   choice(@"glow", @"Text Glow", @"글로우", @0.6, RLPresets(@[ @0, @0.2, @0.4, @0.6, @0.8, @1 ], pct)),
+			   @{ @"type": @"slider", @"key": @"rl.glow", @"default": @0.6, @"title": RLL(@"Text Glow", @"글로우"), @"min": @0, @"max": @1, @"step": @0.01, @"icons": @[ @"sun.min", @"sun.max" ], @"format": pct,
+			      @"set": ^(id v) { RLSettingsChanged(@"glow"); } },
 			   @{ @"type": @"page", @"title": RLL(@"Fonts", @"폰트"), @"value": ^NSString *{ return RLFontName(RLFontMain); }, @"page": ^UIViewController *{ return RLFontPage(); } },
-			   choice(@"offsetMs", @"Sync Offset", @"싱크 보정", @0, RLPresets(offsets, ^NSString *(double v) { return [NSString stringWithFormat:@"%+.0fms", v]; })),
+			   @{ @"type": @"number", @"key": @"rl.offsetMs", @"default": @0, @"title": RLL(@"Sync Offset", @"싱크 보정"),
+			      @"format": ^NSString *(double v) { return [NSString stringWithFormat:@"%+.0fms", v]; }, @"set": ^(id v) { RLSettingsChanged(@"offsetMs"); } },
 		   ],
-		   @"footer": RLL(@"Lyrics late? Pick +. Early? Pick −.", @"가사가 늦으면 +, 빠르면 −.") },
+		   @"footer": RLL(@"Lyrics late? Enter +. Early? Enter −.", @"가사가 늦으면 +, 빠르면 −.") },
 		@{ @"header": RLL(@"Backdrop", @"배경"), @"items": @[
 			   sw(@"backdrop", @"Custom Backdrop (Kawarp)", @"배경 효과 (Kawarp)", YES),
 			   sw(@"motion", @"Animate Backdrop", @"배경 움직임", YES),

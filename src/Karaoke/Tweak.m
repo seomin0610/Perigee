@@ -332,9 +332,6 @@ static NSString *KRStatus(void) {
 @end
 @implementation KRSettings
 + (NSArray *)ttSections {
-	NSMutableArray *keys = [NSMutableArray array];
-	for (int k = 6; k >= -6; k--)
-		[keys addObject:@[ @(k), k ? [NSString stringWithFormat:@"%@%d", k > 0 ? @"+" : @"−", abs(k)] : KRL(@"Original key", @"원키") ]];
 	return @[
 		@{ @"items": @[
 			   @{ @"type": @"switch", @"key": kOn, @"default": @YES, @"title": KRL(@"Turn vocals down", @"보컬 줄이기"), @"detail": KRStatus(),
@@ -342,14 +339,16 @@ static NSString *KRStatus(void) {
 				      atomic_store(&gOn, v ? [v boolValue] : true);
 				      KRScoreSet([NSUserDefaults.standardUserDefaults boolForKey:kScore]);
 			      } },
-			   @{ @"type": @"choice", @"key": kLevel, @"default": @100, @"title": KRL(@"Amount", @"줄이는 양"), @"indent": @YES, @"visible": ^BOOL { return KROn(); },
-			      @"options": @[ @[ @100, @"100%" ], @[ @75, @"75%" ], @[ @50, @"50%" ] ], @"set": ^(id v) { atomic_store(&gLevel, KRLevel(v)); } },
+			   @{ @"type": @"slider", @"key": kLevel, @"default": @100, @"title": KRL(@"Amount", @"줄이는 양"), @"indent": @YES, @"visible": ^BOOL { return KROn(); },
+			      @"min": @0, @"max": @100, @"step": @1, @"icons": @[ @"music.mic", @"mic.slash" ], @"format": ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v]; },
+			      @"set": ^(id v) { atomic_store(&gLevel, KRLevel(v)); } },
 			   @{ @"type": @"switch", @"key": kScore, @"default": @NO, @"title": KRL(@"Scoring", @"채점"), @"indent": @YES, @"visible": ^BOOL { return KROn(); },
 			      @"detail": KRScoreStatus(), @"set": ^(id v) { KRScoreSet([v boolValue]); } },
 			   @{ @"type": @"switch", @"key": @"kr.bar", @"default": @YES, @"title": KRL(@"Pitch bar", @"음정 바"), @"indent": @YES,
 			      @"detail": KRL(@"The singer's notes and your voice at the top of the screen", @"화면 위에 원곡 음과 내 목소리를 보여줘요"),
 			      @"visible": ^BOOL { return KROn() && [NSUserDefaults.standardUserDefaults boolForKey:kScore]; } },
-			   @{ @"type": @"choice", @"key": kKey, @"default": @0, @"title": KRL(@"Key", @"키"), @"options": keys,
+			   @{ @"type": @"stepper", @"key": kKey, @"default": @0, @"title": KRL(@"Key", @"키"), @"min": @-6, @"max": @6, @"step": @1,
+			      @"format": ^NSString *(double k) { return k ? [NSString stringWithFormat:@"%@%.0f", k > 0 ? @"+" : @"−", fabs(k)] : KRL(@"Original key", @"원키"); },
 			      @"set": ^(id v) { atomic_store(&gKey, [v intValue]); } },
 			   @{ @"type": @"choice", @"key": kEngine, @"default": @0, @"title": KRL(@"Method", @"방식"),
 			      @"options": @[ @[ @0, KRL(@"Apple voice isolation", @"Apple 목소리 분리"), KRL(@"Center cancel if it doesn't work", @"안 되면 센터 제거") ],

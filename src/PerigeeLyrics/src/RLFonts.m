@@ -136,6 +136,18 @@ static void RLDeleteFont(NSString *fam) {
 
 typedef NS_ENUM(NSInteger, RLFontSection) { RLSecPreview, RLSecRole, RLSecList, RLSecLook, RLSecAdd, RLSecReset, RLSecCount };
 
+// TIDAL's own slider thumb comes in through UIAppearance, drop it for the system iOS 26 one
+@interface RLSystemSlider : UISlider
+@end
+@implementation RLSystemSlider
+- (void)didMoveToWindow {
+	[super didMoveToWindow];
+	[self setThumbImage:nil forState:UIControlStateNormal];
+	[self setThumbImage:nil forState:UIControlStateHighlighted];
+	self.thumbTintColor = nil;
+}
+@end
+
 @interface RLFontPageVC : UITableViewController <UIFontPickerViewControllerDelegate, UIDocumentPickerDelegate>
 @end
 
@@ -301,20 +313,64 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 	return cell;
 }
 
-- (UITableViewCell *)preset:(NSString *)key title:(NSString *)title def:(double)def values:(NSArray<NSNumber *> *)values name:(NSString * (^)(double))name {
+- (UITableViewCell *)slider:(NSString *)key title:(NSString *)title def:(double)def min:(double)min max:(double)max neutral:(double)neutral icons:(NSArray<NSString *> *)icons name:(NSString * (^)(double))name {
 	double cur = RLNum(key, def);
-	NSMutableArray *items = [NSMutableArray array];
-	__weak typeof(self) ws = self;
-	for (NSNumber *v in values) {
-		UIAction *a = [UIAction actionWithTitle:name(v.doubleValue) image:nil identifier:nil handler:^(UIAction *x) {
-			RLSet(key, v);
-			[ws changed];
-		}];
-		a.state = fabs(v.doubleValue - cur) < 1e-3 ? UIMenuElementStateOn : UIMenuElementStateOff;
-		if (fabs(v.doubleValue - def) < 1e-3) a.subtitle = RLL(@"Default", @"기본");
-		[items addObject:a];
+	UITableViewCell *cell = [UITableViewCell new];
+	cell.selectionStyle = UITableViewCellSelectionStyleNone;
+	UILabel *label = [UILabel new], *value = [UILabel new];
+	for (UILabel *l in @[ label, value ]) {
+		l.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+		l.adjustsFontForContentSizeCategory = YES;
 	}
-	return [self menuCell:title value:name(cur) items:items enabled:YES];
+	label.text = title;
+	value.text = name(cur);
+	value.textColor = UIColor.secondaryLabelColor;
+	[value setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+	UISlider *sl = [RLSystemSlider new];
+	sl.minimumValue = min;
+	sl.maximumValue = max;
+	sl.value = cur;
+	sl.accessibilityLabel = title;
+	sl.accessibilityValue = value.text;
+	sl.minimumValueImage = [[UIImage systemImageNamed:icons[0]] imageWithTintColor:UIColor.secondaryLabelColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+	sl.maximumValueImage = [[UIImage systemImageNamed:icons[1]] imageWithTintColor:UIColor.secondaryLabelColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+	if (@available(iOS 26, *)) {
+		UISliderTrackConfiguration *t = [UISliderTrackConfiguration configurationWithTicks:@[]];
+		t.allowsTickValuesOnly = NO;
+		t.neutralValue = (neutral - min) / (max - min);
+		sl.trackConfiguration = t;
+	}
+	UILayoutGuide *g = cell.contentView.layoutMarginsGuide;
+	for (UIView *v in @[ label, value, sl ]) {
+		v.translatesAutoresizingMaskIntoConstraints = NO;
+		[cell.contentView addSubview:v];
+	}
+	[NSLayoutConstraint activateConstraints:@[
+		[label.topAnchor constraintEqualToAnchor:g.topAnchor],
+		[label.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
+		[value.firstBaselineAnchor constraintEqualToAnchor:label.firstBaselineAnchor],
+		[value.leadingAnchor constraintGreaterThanOrEqualToAnchor:label.trailingAnchor constant:8],
+		[value.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+		[sl.topAnchor constraintEqualToAnchor:label.bottomAnchor constant:8],
+		[sl.leadingAnchor constraintEqualToAnchor:g.leadingAnchor],
+		[sl.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+		[sl.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],
+	]];
+	__weak typeof(self) ws = self;
+	__weak UILabel *wv = value;
+	void (^change)(UISlider *, BOOL) = ^(UISlider *x, BOOL save) {
+		double v = round(x.value * 100) / 100;
+		wv.text = x.accessibilityValue = name(v);
+		if (!save) return;
+		RLSet(key, @(v));
+		[ws changed];
+	};
+	[sl addAction:[UIAction actionWithHandler:^(UIAction *a) {
+		UISlider *x = (UISlider *)a.sender;
+		change(x, !x.tracking);
+	}] forControlEvents:UIControlEventValueChanged];
+	[sl addAction:[UIAction actionWithHandler:^(UIAction *a) { change((UISlider *)a.sender, YES); }] forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+	return cell;
 }
 
 - (UITableViewCell *)weightCell {
@@ -370,9 +426,9 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 	if (ip.section == RLSecRole) return [self weightCell];
 	if (ip.section == RLSecLook) {
 		NSString *(^pct)(double) = ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v * 100]; };
-		if (ip.row == 0) return [self preset:@"fontScale" title:RLL(@"Size (vs. original)", @"크기 (원본 대비)") def:1.14 values:@[ @0.8, @0.9, @1, @1.07, @1.14, @1.25, @1.4, @1.5 ] name:pct];
-		if (ip.row == 1) return [self preset:@"kern" title:RLL(@"Letter Spacing", @"자간") def:-0.02 values:@[ @-0.06, @-0.04, @-0.02, @0, @0.02, @0.04, @0.08 ] name:^NSString *(double v) { return [NSString stringWithFormat:@"%+.0f%%", v * 100]; }];
-		return [self preset:@"lineGap" title:RLL(@"Line Spacing", @"줄 간격") def:1 values:@[ @0.6, @0.75, @0.9, @1, @1.15, @1.3, @1.5 ] name:pct];
+		if (ip.row == 0) return [self slider:@"fontScale" title:RLL(@"Size (vs. original)", @"크기 (원본 대비)") def:1.14 min:0.7 max:1.5 neutral:1 icons:@[ @"textformat.size.smaller", @"textformat.size.larger" ] name:pct];
+		if (ip.row == 1) return [self slider:@"kern" title:RLL(@"Letter Spacing", @"자간") def:-0.02 min:-0.06 max:0.08 neutral:0 icons:@[ @"arrow.right.and.line.vertical.and.arrow.left", @"arrow.left.and.line.vertical.and.arrow.right" ] name:^NSString *(double v) { return [NSString stringWithFormat:@"%+.0f%%", v * 100]; }];
+		return [self slider:@"lineGap" title:RLL(@"Line Spacing", @"줄 간격") def:1 min:0.6 max:1.5 neutral:1 icons:@[ @"arrow.down.and.line.horizontal.and.arrow.up", @"arrow.up.and.line.horizontal.and.arrow.down" ] name:pct];
 	}
 
 	UITableViewCell *cell = [UITableViewCell new];

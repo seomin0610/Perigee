@@ -191,8 +191,8 @@ static void LDSwap(Class c, SEL sel, IMP imp, void *orig) {
 			   @{ @"type": @"switch", @"key": kEQ, @"default": @YES, @"title": LDL(@"Volume-aware EQ", @"볼륨 맞춤 EQ"), @"indent": @YES,
 			      @"detail": LDL(@"Keeps bass and treble at low phone volume", @"폰 볼륨을 줄여도 저음과 고음 유지"), @"visible": ^BOOL { return LDBoostOn(); },
 			      @"set": ^(id v) { atomic_store(&gEQ, [v boolValue]); } },
-			   @{ @"type": @"choice", @"key": kOffset, @"default": @0, @"title": LDL(@"Level", @"기준 음량"),
-			      @"options": @[ @[ @0, LDL(@"TIDAL default", @"TIDAL 기본") ], @[ @-4, @"−4 dB" ], @[ @-8, @"−8 dB" ] ] },
+			   @{ @"type": @"number", @"key": kOffset, @"default": @0, @"title": LDL(@"Level", @"기준 음량"),
+			      @"format": ^NSString *(double v) { return v ? [NSString stringWithFormat:@"%@%g dB", v > 0 ? @"+" : @"−", fabs(v)] : LDL(@"TIDAL default", @"TIDAL 기본"); } },
 		   ],
 		   @"footer": LDL(@"Each song gets one fixed volume, from the next song on; nothing changes inside a song. "
 		                  @"Raising quiet songs needs Secondary Login (Advanced), and a limiter catches only the moments that would clip; without it, loud songs are only turned down. "

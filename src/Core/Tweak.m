@@ -552,6 +552,55 @@ static NSString *TTString(id textOrBlock) {
 	return [textOrBlock isKindOfClass:NSString.class] ? textOrBlock : textOrBlock ? ((TTText)textOrBlock)() : nil;
 }
 
+// TIDAL's own slider thumb comes in through UIAppearance, drop it for the system iOS 26 one
+@interface TTSlider : UISlider
+@end
+@implementation TTSlider
+- (void)didMoveToWindow {
+	[super didMoveToWindow];
+	[self setThumbImage:nil forState:UIControlStateNormal];
+	[self setThumbImage:nil forState:UIControlStateHighlighted];
+	self.thumbTintColor = nil;
+}
+@end
+
+@interface TTSliderCell : UITableViewCell
+@property (nonatomic, readonly) UILabel *title, *value;
+@property (nonatomic, readonly) UISlider *slider;
+@end
+@implementation TTSliderCell
+- (instancetype)initWithIndent:(CGFloat)indent {
+	if ((self = [super initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil])) {
+		_title = [UILabel new];
+		_value = [UILabel new];
+		for (UILabel *l in @[ _title, _value ]) {
+			l.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+			l.adjustsFontForContentSizeCategory = YES;
+		}
+		_value.textColor = UIColor.secondaryLabelColor;
+		[_value setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+		_slider = [TTSlider new];
+		UILayoutGuide *g = self.contentView.layoutMarginsGuide;
+		for (UIView *v in @[ _title, _value, _slider ]) {
+			v.translatesAutoresizingMaskIntoConstraints = NO;
+			[self.contentView addSubview:v];
+		}
+		[NSLayoutConstraint activateConstraints:@[
+			[_title.topAnchor constraintEqualToAnchor:g.topAnchor],
+			[_title.leadingAnchor constraintEqualToAnchor:g.leadingAnchor constant:indent],
+			[_value.firstBaselineAnchor constraintEqualToAnchor:_title.firstBaselineAnchor],
+			[_value.leadingAnchor constraintGreaterThanOrEqualToAnchor:_title.trailingAnchor constant:8],
+			[_value.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+			[_slider.topAnchor constraintEqualToAnchor:_title.bottomAnchor constant:8],
+			[_slider.leadingAnchor constraintEqualToAnchor:_title.leadingAnchor],
+			[_slider.trailingAnchor constraintEqualToAnchor:g.trailingAnchor],
+			[_slider.bottomAnchor constraintEqualToAnchor:g.bottomAnchor],
+		]];
+	}
+	return self;
+}
+@end
+
 // Colours pinned: in an iOS 26 sheet grouped-table cells sometimes come up the same colour as the sheet
 @interface TTGroupedTable : UITableViewController
 - (void)refreshInPlace;
@@ -586,7 +635,20 @@ static NSString *TTString(id textOrBlock) {
 - (void)refreshInPlace {
 	UITableView *tv = self.tableView;
 	for (NSIndexPath *ip in tv.indexPathsForVisibleRows) {
-		UITableViewCell *cell = [tv cellForRowAtIndexPath:ip], *fresh = [self tableView:tv cellForRowAtIndexPath:ip];
+		UITableViewCell *cell = [tv cellForRowAtIndexPath:ip];
+		UIView *live = [cell isKindOfClass:TTSliderCell.class] ? ((TTSliderCell *)cell).slider : cell.accessoryView;
+		if ([live isKindOfClass:UIControl.class] && ((UIControl *)live).tracking) continue;
+		UITableViewCell *fresh = [self tableView:tv cellForRowAtIndexPath:ip];
+		if ([cell isKindOfClass:TTSliderCell.class] && [fresh isKindOfClass:TTSliderCell.class]) {
+			TTSliderCell *a = (TTSliderCell *)cell, *b = (TTSliderCell *)fresh;
+			a.title.text = b.title.text;
+			a.title.textColor = b.title.textColor;
+			a.value.text = b.value.text;
+			a.slider.value = b.slider.value;
+			a.slider.enabled = b.slider.enabled;
+			a.slider.accessibilityValue = b.slider.accessibilityValue;
+			continue;
+		}
 		cell.contentConfiguration = fresh.contentConfiguration;
 		cell.accessoryType = fresh.accessoryType;
 		cell.selectionStyle = fresh.selectionStyle;
@@ -601,6 +663,10 @@ static NSString *TTString(id textOrBlock) {
 			ba.enabled = ((UIButton *)b).enabled;
 			ba.frame = (CGRect){ ba.frame.origin, ba.intrinsicContentSize };
 			[cell setNeedsLayout];
+		} else if ([a isKindOfClass:UIStepper.class] && [b isKindOfClass:UIStepper.class]) {
+			((UIStepper *)a).value = ((UIStepper *)b).value;
+			((UIStepper *)a).enabled = ((UIStepper *)b).enabled;
+			a.accessibilityValue = b.accessibilityValue;
 		} else if (a.class != b.class) cell.accessoryView = b;
 	}
 	if ([self respondsToSelector:@selector(tableView:titleForFooterInSection:)])
@@ -776,9 +842,72 @@ static NSString *TTString(id textOrBlock) {
 		b.tintColor = UIColor.secondaryLabelColor;
 		[b sizeToFit];
 		cell.accessoryView = b;
-	} else if ([type isEqualToString:@"text"]) {
+	} else if ([type isEqualToString:@"slider"]) {
+		NSString *(^fmt)(double) = item[@"format"];
+		double step = [item[@"step"] doubleValue], v = [TTValue(item) doubleValue], min = [item[@"min"] doubleValue], max = [item[@"max"] doubleValue];
+		TTSliderCell *sc = [[TTSliderCell alloc] initWithIndent:[item[@"indent"] boolValue] ? 24 : 0];
+		sc.selectionStyle = UITableViewCellSelectionStyleNone;
+		UISlider *sl = sc.slider;
+		sl.minimumValue = min;
+		sl.maximumValue = max;
+		sl.value = v;
+		sl.enabled = on;
+		sl.accessibilityLabel = item[@"title"];
+		NSArray *icons = item[@"icons"];
+		if (icons) {
+			sl.minimumValueImage = [[UIImage systemImageNamed:icons[0]] imageWithTintColor:UIColor.secondaryLabelColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+			sl.maximumValueImage = [[UIImage systemImageNamed:icons[1]] imageWithTintColor:UIColor.secondaryLabelColor renderingMode:UIImageRenderingModeAlwaysOriginal];
+		}
+		if (@available(iOS 26, *))
+			if (item[@"neutral"]) {
+				UISliderTrackConfiguration *t = [UISliderTrackConfiguration configurationWithTicks:@[]];
+				t.allowsTickValuesOnly = NO;
+				t.neutralValue = ([item[@"neutral"] doubleValue] - min) / (max - min);
+				sl.trackConfiguration = t;
+			}
+		sc.title.text = item[@"title"];
+		sc.title.textColor = on ? UIColor.labelColor : UIColor.secondaryLabelColor;
+		sc.value.text = sl.accessibilityValue = fmt(v);
+		__weak TTSliderCell *wc = sc;
+		__weak TTTweakPage *ws = self;
+		void (^change)(UISlider *, BOOL) = ^(UISlider *x, BOOL save) {
+			double n = round(x.value / step) * step;
+			wc.value.text = x.accessibilityValue = fmt(n);
+			if (!save) return;
+			TTWrite(item, @(n));
+			[ws refreshSoon];
+		};
+		[sl addAction:[UIAction actionWithHandler:^(UIAction *a) {
+			UISlider *x = (UISlider *)a.sender;
+			change(x, !x.tracking);
+		}] forControlEvents:UIControlEventValueChanged];
+		[sl addAction:[UIAction actionWithHandler:^(UIAction *a) { change((UISlider *)a.sender, YES); }] forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+		return sc;
+	} else if ([type isEqualToString:@"stepper"]) {
+		NSString *(^fmt)(double) = item[@"format"];
+		UIStepper *st = [UIStepper new];
+		st.minimumValue = [item[@"min"] doubleValue];
+		st.maximumValue = [item[@"max"] doubleValue];
+		st.stepValue = [item[@"step"] doubleValue];
+		st.value = [TTValue(item) doubleValue];
+		st.enabled = on;
+		st.accessibilityLabel = item[@"title"];
+		c.secondaryText = st.accessibilityValue = fmt(st.value);
+		__weak UITableViewCell *wc = cell;
+		__weak TTTweakPage *ws = self;
+		[st addAction:[UIAction actionWithHandler:^(UIAction *a) {
+			UIStepper *x = (UIStepper *)a.sender;
+			UIListContentConfiguration *cc = [(UIListContentConfiguration *)wc.contentConfiguration copy];
+			cc.secondaryText = x.accessibilityValue = fmt(x.value);
+			wc.contentConfiguration = cc;
+			TTWrite(item, @(x.value));
+			[ws refreshSoon];
+		}] forControlEvents:UIControlEventValueChanged];
+		cell.accessoryView = st;
+	} else if ([type isEqualToString:@"text"] || [type isEqualToString:@"number"]) {
 		NSString *v = TTValue(item);
-		c.secondaryText = !v.length ? TTL(@"Not set", @"없음") : [item[@"secure"] boolValue] ? [@"••••" stringByAppendingString:[v substringFromIndex:MAX(0, (NSInteger)v.length - 6)]] : v;
+		NSString *(^fmt)(double) = item[@"format"];
+		c.secondaryText = fmt ? fmt(v.doubleValue) : !v.length ? TTL(@"Not set", @"없음") : [item[@"secure"] boolValue] ? [@"••••" stringByAppendingString:[v substringFromIndex:MAX(0, (NSInteger)v.length - 6)]] : v;
 		cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 		cell.selectionStyle = UITableViewCellSelectionStyleDefault;
 	} else if ([type isEqualToString:@"action"]) {
@@ -808,10 +937,12 @@ static NSString *TTString(id textOrBlock) {
 		void (^run)(void) = item[@"set"];
 		if (run) run();
 		[self refreshSoon];
-	} else if ([item[@"type"] isEqualToString:@"text"]) {
+	} else if ([item[@"type"] isEqualToString:@"text"] || [item[@"type"] isEqualToString:@"number"]) {
+		BOOL number = [item[@"type"] isEqualToString:@"number"];
 		UIAlertController *ac = [UIAlertController alertControllerWithTitle:item[@"title"] message:nil preferredStyle:UIAlertControllerStyleAlert];
 		[ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-			tf.text = TTValue(item);
+			tf.text = number ? [NSString stringWithFormat:@"%.10g", [TTValue(item) doubleValue]] : TTValue(item);
+			if (number) tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
 			tf.placeholder = item[@"placeholder"];
 			tf.autocorrectionType = UITextAutocorrectionTypeNo;
 			tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
@@ -822,7 +953,12 @@ static NSString *TTString(id textOrBlock) {
 		[ac addAction:[UIAlertAction actionWithTitle:TTL(@"Cancel", @"취소") style:UIAlertActionStyleCancel handler:nil]];
 		[ac addAction:[UIAlertAction actionWithTitle:TTL(@"Save", @"저장") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
 			NSString *s = [wac.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-			TTWrite(item, s.length ? s : nil);
+			if (number && s.length) {
+				NSScanner *sc = [NSScanner scannerWithString:s];
+				double d;
+				if (![sc scanDouble:&d] || !sc.atEnd || !isfinite(d)) return;
+				TTWrite(item, @(d));
+			} else TTWrite(item, s.length ? s : nil);
 			[ws refreshSoon];
 		}]];
 		[self presentViewController:ac animated:YES completion:nil];
