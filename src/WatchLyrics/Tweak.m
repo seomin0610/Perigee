@@ -8,6 +8,7 @@
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <os/log.h>
+#import <WatchConnectivity/WatchConnectivity.h>
 #import "../PerigeeLyrics/src/RL.h"
 
 #define WLClass(n) NSClassFromString(@#n)
@@ -154,7 +155,7 @@ static NSInteger gFocus;
 static CGFloat gProgress;
 static BOOL gCanPage;
 static NSTimer *gTimer;
-static BOOL gSawVolume;
+static BOOL gSawVolume, gPhoneMode;
 
 static id WLAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 
@@ -223,8 +224,8 @@ static NSString *gWhy = @"";
 // Watch.MediaPlayer.playQueue: [Watch.QueueItem(modelMediaItem: ModelKit.ModelMediaItem, playerItem: AVPlayerItem, ...)],
 // falling back to MediaPlayer.playQueueItemToPlay: ModelKit.ModelMediaItem?. Types come from the fields, since QueueItem is private.
 static NSDictionary *WLTrack(id<WLPlayer> p) {
-	static int state, qMedia, qPlayer, mTrack, tTitle, tDuration, tArtists, aName, tAlbum, tImage;
-	static const void *queueItem, *mediaItem, *track, *artist, *albumType, *imageType;
+	static int state, qMedia, qPlayer, mTrack, tTitle, tDuration, tArtists, aName, tAlbum, tImage, tId;
+	static const void *queueItem, *mediaItem, *track, *artist, *albumType, *imageType, *idType;
 	if (!state) {
 		state = -1;
 		const uint8_t *mp = gMediaPlayerClass ? *(const uint8_t *const *)((const uint8_t *)(__bridge const void *)gMediaPlayerClass + (sizeof(void *) == 8 ? 64 : 44)) : NULL;
@@ -246,6 +247,7 @@ static NSDictionary *WLTrack(id<WLPlayer> p) {
 			return nil;
 		}
 		tAlbum = WLFieldNamed(WLDesc(track), "albumTitle", &albumType), tImage = WLFieldNamed(WLDesc(track), "imageId", &imageType);
+		tId = WLFieldNamed(WLDesc(track), "uuid", &idType);
 		state = 1;
 	}
 	if (state < 0) return nil;
@@ -286,6 +288,7 @@ static NSDictionary *WLTrack(id<WLPlayer> p) {
 	          @"artist" : artists > 0 ? WLString(first + WLField(artist, aName), gStringType) ?: @"" : @"",
 	          @"album" : tAlbum >= 0 ? WLString(t + WLField(track, tAlbum), albumType) ?: @"" : @"",
 	          @"image" : tImage >= 0 ? WLString(t + WLField(track, tImage), imageType) ?: @"" : @"",
+	          @"id" : tId >= 0 ? WLString(t + WLField(track, tId), idType) ?: @"" : @"",
 	          @"duration" : @(*(const intptr_t *)(t + WLField(track, tDuration))) };
 }
 
@@ -1323,7 +1326,7 @@ static BOOL WLSimple(void) {
 }
 
 static void WLShowPage(double t, BOOL simple) {
-	if (!gPage || gProgress <= 0) {
+	if (!gPage || gProgress <= 0 || gPhoneMode) {
 		gShown = NO;
 		return;
 	}
@@ -1348,6 +1351,8 @@ static double WLPlayback(void) {
 	return raw + (wall - rawAt) * p.rate;
 }
 
+static double WLLyricTime(void) { return WLPlayback() + RLNum(@"offsetMs", 0) / 1000.0; }
+
 static id gTimeline;
 static __weak id gScene;
 static unsigned long gTimelineCalls, gFrameCalls;
@@ -1363,7 +1368,7 @@ static NSArray *WLAddTimeline(NSArray *timelines) {
 static void WLFrame(id<WLAlwaysOn> spec) {
 	gFrameCalls++;
 	NSDate *at = [(NSDateInterval *)spec.presentationInterval startDate];
-	double t = WLPlayback() + (at ? at.timeIntervalSinceNow * gPlayer.rate : 0);
+	double t = WLLyricTime() + (at ? at.timeIntervalSinceNow * gPlayer.rate : 0);
 	WLShowPage(t, YES);
 }
 
@@ -1441,6 +1446,195 @@ static void WLNowPlaying(NSDictionary *info, id<WLPlayer> p) {
 	gNowKey = key, gNowT = t, gNowAt = now, gNowRate = rate;
 }
 
+@protocol WLScroll <WLView>
+@property (nonatomic) CGSize contentSize;
+- (void)setContentOffset:(CGPoint)offset animated:(BOOL)animated;
+@end
+
+@protocol WLTap <NSObject>
+- (instancetype)initWithTarget:(id)target action:(SEL)action;
+- (CGPoint)locationInView:(id<WLView>)view;
+@end
+
+@interface WLLink : NSObject <WCSessionDelegate>
+@end
+
+static WLLink *gLink;
+static BOOL gForceTr, gAsking;
+static NSDictionary *gPhone;
+static NSArray<NSArray<NSString *> *> *gPhoneItems;
+static double gPhoneAt, gAskAt;
+static id<WLScroll> gQueue;
+static id<WLView> gQueueList;
+static id gQueueBuiltFor;
+static const CGFloat kQRow = 40, kQHead = 26;
+
+static WCSession *WLSession(void) {
+	WCSession *s = [WLClass(WCSession) defaultSession];
+	return s.activationState == WCSessionActivationStateActivated ? s : nil;
+}
+
+static id WLAliasPicks(id picks) {
+	if (![picks isKindOfClass:NSDictionary.class]) return picks;
+	NSMutableDictionary *d = [picks mutableCopy];
+	for (NSString *k in picks) {
+		NSMutableArray *parts = [[k componentsSeparatedByString:@"\n"] mutableCopy];
+		if (parts.count < 2) continue;
+		NSString *first = [[parts[1] componentsSeparatedByString:@", "].firstObject componentsSeparatedByString:@" & "].firstObject;
+		if ([first isEqualToString:parts[1]]) continue;
+		parts[1] = first;
+		NSString *alias = [parts componentsJoinedByString:@"\n"];
+		if (!picks[alias]) d[alias] = picks[k];
+	}
+	return d;
+}
+
+static void WLApplySettings(NSDictionary *ctx) {
+	NSUserDefaults *u = RLDefaults;
+	NSDictionary *have = [u persistentDomainForName:NSBundle.mainBundle.bundleIdentifier];
+	NSMutableDictionary *want = [NSMutableDictionary dictionary];
+	for (NSString *k in ctx)
+		if (RLWatchSynced(k)) want[k] = [k isEqualToString:@"rl.picks"] || [k isEqualToString:@"rl.trPicks"] ? WLAliasPicks(ctx[k]) : ctx[k];
+	NSMutableSet<NSString *> *changed = [NSMutableSet set];
+	for (NSString *k in have)
+		if (RLWatchSynced(k) && !want[k]) [u removeObjectForKey:k], [changed addObject:k];
+	for (NSString *k in want)
+		if (![have[k] isEqual:want[k]]) [u setObject:want[k] forKey:k], [changed addObject:k];
+	if (!changed.count) return;
+	WLLog(@"phone settings: %@", [changed.allObjects componentsJoinedByString:@" "]);
+	BOOL refetch = [changed intersectsSet:[NSSet setWithArray:@[ @"rl.romanize", @"rl.brackets", @"rl.spicyKey", @"rl.picks" ]]];
+	BOOL tr = [changed intersectsSet:[NSSet setWithArray:@[ @"rl.tr", @"rl.trLang", @"rl.trPicks" ]]];
+	if (refetch) RLClearCache();
+	if (refetch || tr) gKey = nil, gForceTr = tr;
+	gBuiltFor = nil;
+}
+
+static void WLPhoneReply(NSDictionary *r) {
+	if (![r isKindOfClass:NSDictionary.class]) return;
+	if ([r[@"items"] isKindOfClass:NSArray.class]) gPhoneItems = r[@"items"];
+	gPhone = r;
+	gPhoneAt = WLUptime();
+}
+
+static void WLAskPhone(NSDictionary *extra) {
+	WCSession *s = WLSession();
+	if (!s || !s.reachable || (gAsking && !extra)) return;
+	gAsking = YES;
+	gAskAt = WLUptime();
+	NSMutableDictionary *m = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"q"];
+	if (gPhone[@"sig"] && gPhoneItems) m[@"sig"] = gPhone[@"sig"];
+	[m addEntriesFromDictionary:extra];
+	[s sendMessage:m replyHandler:^(NSDictionary *r) {
+		dispatch_async(dispatch_get_main_queue(), ^{ gAsking = NO; WLPhoneReply(r); });
+	} errorHandler:^(NSError *e) {
+		dispatch_async(dispatch_get_main_queue(), ^{ gAsking = NO; WLLog(@"phone: %@", e.localizedDescription); });
+	}];
+}
+
+static BOOL WLPhoneOn(void) { return [gPhone[@"on"] boolValue] && gPhoneItems.count && WLUptime() - gPhoneAt < 10; }
+
+static NSInteger WLQueueCurrent(void) { return [gPhone[@"pos"] integerValue] - [gPhone[@"from"] integerValue]; }
+
+static void WLQueueFocus(BOOL animated) {
+	CGFloat H = gQueue.bounds.size.height, total = gQueueList.frame.size.height;
+	CGFloat y = MIN(MAX(0, kQHead + WLQueueCurrent() * kQRow - kQRow), MAX(0, total - H));
+	if ([(id)gQueue respondsToSelector:@selector(setContentOffset:animated:)]) [gQueue setContentOffset:CGPointMake(0, y) animated:animated];
+	else gQueueList.frame = CGRectMake(0, -y, gQueueList.frame.size.width, total);
+}
+
+static void WLQueueBuild(void) {
+	for (id<WLView> v in gQueueList.subviews.copy) [v removeFromSuperview];
+	CGFloat W = gPage.bounds.size.width, w = W - 2 * kSide;
+	NSInteger cur = WLQueueCurrent();
+	id<WLView> head = WLNewLabel(13);
+	head.text = @"iPhone";
+	head.alpha = 0.5;
+	head.frame = CGRectMake(kSide, 4, w, kQHead - 4);
+	[gQueueList addSubview:head];
+	Class<WLUIClasses> color = (Class<WLUIClasses>)WLClass(UIColor);
+	for (NSUInteger i = 0; i < gPhoneItems.count; i++) {
+		NSArray *it = gPhoneItems[i];
+		CGFloat y = kQHead + i * kQRow;
+		if ((NSInteger)i == cur) {
+			id<WLView> pill = [WLClass(UIView) new];
+			pill.frame = CGRectMake(2, y, W - 4, kQRow - 2);
+			pill.backgroundColor = [color colorWithWhite:1 alpha:0.18];
+			pill.layer.cornerRadius = 8;
+			pill.userInteractionEnabled = NO;
+			[gQueueList addSubview:pill];
+		}
+		id<WLView> t = WLNewLabel(15), a = WLNewLabel(12);
+		t.numberOfLines = a.numberOfLines = 1;
+		t.text = it.count > 0 ? it[0] : @"";
+		a.text = it.count > 1 ? it[1] : @"";
+		t.frame = CGRectMake(kSide, y + 3, w, 19);
+		a.frame = CGRectMake(kSide, y + 22, w, 15);
+		t.alpha = (NSInteger)i == cur ? 1 : 0.7;
+		a.alpha = 0.5;
+		[gQueueList addSubview:t];
+		[gQueueList addSubview:a];
+	}
+	CGFloat total = kQHead + gPhoneItems.count * kQRow + kSide;
+	gQueueList.frame = CGRectMake(0, 0, W, total);
+	if ([(id)gQueue respondsToSelector:@selector(setContentSize:)]) gQueue.contentSize = CGSizeMake(W, total);
+	WLQueueFocus(NO);
+}
+
+static void WLQueueSet(BOOL phone) {
+	if (phone != gPhoneMode) WLLog(@"phone queue %@, on player %d", phone ? @"shown" : @"hidden", gWindow ? WLOnPlayer(gWindow, gWindow, 0) : -1);
+	gPhoneMode = phone;
+	gText.hidden = phone;
+	gQueue.hidden = !phone;
+	if (!phone || !gQueue || gProgress <= 0) return;
+	gQueue.frame = gPage.bounds;
+	id want = @[ gPhoneItems, gPhone[@"pos"] ?: @-1, @(gPage.bounds.size.width) ];
+	if ([want isEqual:gQueueBuiltFor]) return;
+	gQueueBuiltFor = want;
+	WLQueueBuild();
+}
+
+@implementation WLLink
+- (void)session:(WCSession *)s activationDidCompleteWithState:(WCSessionActivationState)state error:(NSError *)error {
+	WLLog(@"phone link %ld %@", (long)state, error.localizedDescription ?: @"");
+	NSDictionary *ctx = s.receivedApplicationContext;
+	dispatch_async(dispatch_get_main_queue(), ^{ WLApplySettings(ctx); });
+}
+
+- (void)session:(WCSession *)s didReceiveApplicationContext:(NSDictionary *)ctx {
+	dispatch_async(dispatch_get_main_queue(), ^{ WLApplySettings(ctx); });
+}
+
+- (void)tap:(id<WLTap>)g {
+	NSInteger i = (NSInteger)floor(([g locationInView:gQueueList].y - kQHead) / kQRow);
+	if (i < 0 || i >= (NSInteger)gPhoneItems.count) return;
+	NSMutableDictionary *p = [gPhone mutableCopy];
+	p[@"pos"] = @([gPhone[@"from"] integerValue] + i);
+	gPhone = p;
+	WLAskPhone(@{ @"play" : p[@"pos"] });
+}
+@end
+
+static void WLLinkStart(void) {
+	dlopen("/System/Library/Frameworks/WatchConnectivity.framework/WatchConnectivity", RTLD_LAZY);
+	Class c = WLClass(WCSession);
+	if (![c isSupported]) return;
+	gLink = [WLLink new];
+	WCSession *s = [c defaultSession];
+	s.delegate = gLink;
+	[s activateSession];
+}
+
+static void WLQueueAttach(void) {
+	if (gQueue) return;
+	gQueue = [WLClass(UIScrollView) new] ?: [WLClass(UIView) new];
+	gQueue.clipsToBounds = YES;
+	gQueue.hidden = YES;
+	gQueueList = [WLClass(UIView) new];
+	[gQueue addSubview:gQueueList];
+	[gQueue addGestureRecognizer:[[WLClass(UITapGestureRecognizer) alloc] initWithTarget:gLink action:@selector(tap:)]];
+	[gPage addSubview:gQueue];
+}
+
 static unsigned long gTicks;
 
 static void WLTick(void) {
@@ -1450,7 +1644,7 @@ static void WLTick(void) {
 	NSDictionary *found = WLTrack(p);
 	if (found) gItem = p.currentItem, gTrack = found;
 	NSDictionary *info = p.currentItem == gItem ? gTrack : nil;
-	NSString *title = info[@"title"], *artist = info[@"artist"] ?: @"";
+	NSString *title = info[@"title"], *artist = info[@"artist"] ?: @"", *trackId = [info[@"id"] length] && [info[@"id"] rangeOfCharacterFromSet:NSCharacterSet.decimalDigitCharacterSet.invertedSet].location == NSNotFound ? info[@"id"] : nil;
 	WLNowPlaying(title.length ? info : nil, p);
 
 	NSString *key = [NSString stringWithFormat:@"%@\n%@", title, artist];
@@ -1464,14 +1658,18 @@ static void WLTick(void) {
 			if (![key isEqualToString:gKey]) return;
 			gLines = lines ?: @[];
 			NSString *lang = RLTrLang();
-			if (lines.count && RLBool(@"tr", NO) && !lines.firstObject.mx[lang])
-				RLTranslate(lines, title, artist, lang, ^(BOOL found) {
+			BOOL force = gForceTr;
+			gForceTr = NO;
+			if (lines.count && RLBool(@"tr", NO) && (force || !lines.firstObject.mx[lang]))
+				RLTranslate(lines, title, artist, lang, trackId ? ^NSString *{ return trackId; } : nil, ^(BOOL found) {
 					if (found && gLines == lines) gBuiltFor = nil;
 				});
 		});
 	}
 
-	double t = WLPlayback();
+	double t = WLLyricTime();
+	BOOL phone = !title.length && WLPhoneOn();
+	if (!title.length && WLUptime() - gAskAt > ([gPhone[@"on"] boolValue] ? 2 : 10)) WLAskPhone(nil);
 
 	id<WLView> w = WLWindow(app);
 	if (w) WLHookAlwaysOn((id<WLAlwaysOn>)w);
@@ -1486,14 +1684,16 @@ static void WLTick(void) {
 		gLabel.text = [NSString stringWithFormat:@"s%ld k%lu t%.1f a%lu/%lu m%lu i%lu n%ld v%d g%.1f %@\n%@\n%@", (long)app.applicationState, gTicks, t, gTimelineCalls, gFrameCalls, (unsigned long)gMediaPlayers.count,
 		                                         (unsigned long)info.count, gLines ? (long)gLines.count : -1L, WLOnPlayer(w, w, 0), gProgress, gWhy, gHooked, title];
 	}
-	gCanPage = w && title.length && (gProgress > 0 || WLOnPlayer(w, w, 0) || !gSawVolume);
+	gCanPage = w && (title.length || phone) && (gProgress > 0 || WLOnPlayer(w, w, 0) || !gSawVolume);
 	if (!gCanPage) {
 		if (gProgress > 0) WLSetProgress(0, NO);
 		gDots.hidden = YES;
 		return;
 	}
 	WLAttach(w);
+	WLQueueAttach();
 	gDots.hidden = NO;
+	WLQueueSet(phone);
 	WLShowPage(t, WLSimple());
 }
 
@@ -1506,7 +1706,7 @@ static void WLRun(BOOL on) {
 	__block unsigned n = 0;
 	gTimer = [NSTimer timerWithTimeInterval:kTick repeats:YES block:^(NSTimer *t) {
 		if (n++ % 3 == 0) WLTick();
-		else WLShowPage(WLPlayback(), WLSimple());
+		else WLShowPage(WLLyricTime(), WLSimple());
 	}];
 	[NSRunLoop.mainRunLoop addTimer:gTimer forMode:NSRunLoopCommonModes];
 }
@@ -1536,6 +1736,7 @@ __attribute__((constructor)) static void WLInit(void) {
 		WLObserve(n.UTF8String, ^(NSNotification *n) { WLRun(NO); });
 	dispatch_async(dispatch_get_main_queue(), ^{ WLRun(YES); });
 	[RLDefaults registerDefaults:@{ @"rl.tr" : @YES }];
+	WLLinkStart();
 	WLMediaTime = dlsym(RTLD_DEFAULT, "CACurrentMediaTime");
 	if (!WLMediaTime) WLMediaTime = WLUptime;
 	WLTypeNamed = dlsym(RTLD_DEFAULT, "swift_getTypeByMangledNameInContext");

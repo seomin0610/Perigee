@@ -34,10 +34,9 @@ for f in files:
 PY
 fi
 
-# Perigee Lyrics' fetch/parse code and TidalMonochrome are built in as is, with shim/ standing in for UIKit
 pl=../PerigeeLyrics/src
 for a in arm64_32 arm64; do
-	for f in Tweak.m RLWatchStub.m $pl/RLLyrics.m $pl/RLSources.m $pl/RLTranslate.m $pl/RLRoman.m $pl/RLHangul.c ../Monochrome/Tweak.m; do
+	for f in Tweak.m RLWatchOffline.m $pl/RLLyrics.m $pl/RLSources.m $pl/RLTranslate.m $pl/RLRoman.m $pl/RLHangul.c ../Monochrome/Tweak.m ../KoreanSearch/Tweak.m ../KoreanSearch/KSResolve.m ../KoreanSearch/KSMatch.m; do
 		$cc -target $a-apple-watchos7.0 -isysroot "$inc" -Ishim -F"$inc/System/Library/SubFrameworks" -Wno-incompatible-sysroot -D__WATCH_OS_VERSION_MIN_REQUIRED=70000 -fobjc-arc -Os -Wall ${WL_DEBUG:+-DWL_DEBUG=1} -c $f -o .theos/obj/$a-$(basename $(dirname $f))-$(basename $f .m).o
 	done
 	$cc -target $a-apple-watchos7.0 -isysroot "$lib" $ld -dynamiclib -framework Foundation -weak_framework NaturalLanguage -weak_framework CoreText -weak_framework CoreGraphics \

@@ -8,7 +8,7 @@ Perigee for TIDAL
 |---|---|
 | [Core](src/Core) | Settings hub: installed tweaks and versions, on/off, every tweak's settings, update notice |
 | [LockLyrics](src/LockLyrics) | Current lyric line and animated artwork on the lock screen |
-| [WatchLyrics](src/WatchLyrics) | Current lyric line in TIDAL's Apple Watch app |
+| [WatchLyrics](src/WatchLyrics) | Perigee Lyrics in TIDAL's Apple Watch app, with the iPhone's settings and queue |
 | [Meanings](src/Meanings) | Genius annotations for lyric lines |
 | [Haptics](src/Haptics) | Apple Music Haptics for TIDAL |
 | [KoreanSearch](src/KoreanSearch) | Find songs by their Korean titles |

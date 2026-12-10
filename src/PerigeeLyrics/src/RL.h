@@ -178,6 +178,8 @@ BOOL RLLoopMayPlay(void);
 void RLClearCache(void);
 void RLReplay(void);
 
+static inline BOOL RLWatchSynced(NSString *k) { return [k hasPrefix:@"rl."] && ![k hasPrefix:@"rl.font"] && ![k isEqualToString:@"rl.mxmToken"]; }
+
 static inline NSString *RLL(NSString *en) {
 	static NSString *(*core)(NSString *);
 	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
