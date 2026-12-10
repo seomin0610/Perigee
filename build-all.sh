@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 
 export TT_BUILD="${TT_BUILD:-$(git describe --tags 2>/dev/null || echo dev)}"
 export TT_BUILD="${TT_BUILD#v}"
-ipa="${1:-TIDAL Music_ HiFi Sound_2.226.0_decrypted.ipa}"
+ipa="${1:-TIDAL Music_ HiFi Sound_2.230.0_decrypted.ipa}"
 [ -f "$ipa" ] || { echo "IPA not found: $ipa" >&2; exit 1; }
 tidal=$(python3 -c '
 import plistlib, re, sys, zipfile
