@@ -265,6 +265,18 @@ NSString *RLSourceLabel(NSString *source) {
 	return source ? @{ @"spicy": @"Spicy Lyrics", @"unison": @"Unison", @"binilyrics": @"BiniLyrics", @"musixmatch": @"Musixmatch", @"lrclib": @"LRCLIB", @"betterlyrics": @"BetterLyrics", @"youlyplus": @"YouLy+", @"paxsenix": @"Paxsenix", @"kugou": @"KuGou" }[source] : nil;
 }
 
+static BOOL RLJunk(RLLine *l) {
+	static NSRegularExpression *re;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		re = [NSRegularExpression regularExpressionWithPattern:@"^(?:(?:作词|作詞|作曲|编曲|編曲|词|詞|曲|制作人|製作人|监制|監製|混音|母带|和声|和聲|录音|錄音|出品|发行|發行|OP|SP|작사|작곡|편곡|lyrics(?: by)?|lyricist|written by|composed by|composer|arranged by|arranger|produced by|producer|music by|words by)\\s*[:：].*"
+			@"|\\[\\s*(?:verse|chorus|pre-chorus|post-chorus|bridge|intro|outro|hook|refrain|interlude|instrumental|break|drop|벌스|후렴|브릿지|간주|인트로|아웃트로|훅)\\b[^\\]]*\\]"
+			@"|.*(?:not for commercial use|著作权|著作權|未经许可|未經許可|不得翻唱).*)$" options:NSRegularExpressionCaseInsensitive error:nil];
+	});
+	NSString *s = [[[l.main valueForKey:@"text"] componentsJoinedByString:@""] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+	return [re firstMatchInString:s options:0 range:NSMakeRange(0, s.length)] != nil;
+}
+
 static NSArray<RLLine *> *RLParseAs(NSString *source, NSData *d, BOOL romanize) {
 	if (!d.length) return nil;
 	NSAttributedString *credit;
@@ -274,6 +286,7 @@ static NSArray<RLLine *> *RLParseAs(NSString *source, NSData *d, BOOL romanize) 
 		: [source isEqualToString:@"youlyplus"] ? RLParseYouly(d)
 		: [source isEqualToString:@"paxsenix"] ? RLParsePax(d, romanize)
 		: RLParseTTML(d, romanize);
+	lines = [lines filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(RLLine *l, id b) { return !RLJunk(l); }]];
 	if (lines.count && RLBool(@"brackets", YES)) lines = RLBrackets(lines);
 	if (!lines.count) return nil;
 	if (romanize) RLRomanize(lines);
@@ -308,10 +321,73 @@ void RLPick(NSString *title, NSString *artist, NSString *source) {
 
 static NSInteger RLScore(NSArray<RLLine *> *lines) {
 	if ([[lines valueForKeyPath:@"@max.start"] doubleValue] <= 0) return -1;
+	NSInteger timed = 0, multi = 0, even = 0;
+	for (RLLine *l in lines) {
+		NSUInteger n = 0;
+		double lo = INFINITY, hi = 0, plo = INFINITY, phi = 0;
+		for (RLSyl *s in l.main) {
+			double d = s.end - s.start;
+			if (d <= 0.001) continue;
+			double per = d / MAX(1, [s.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet].length);
+			n++, lo = MIN(lo, d), hi = MAX(hi, d), plo = MIN(plo, per), phi = MAX(phi, per);
+		}
+		if (!n) continue;
+		timed++;
+		if (n < 3) continue;
+		multi++;
+		if (hi - lo < 0.02 || phi < plo * 1.1) even++;
+	}
+	if (!timed) return 0;
+	return multi >= 3 && even * 10 >= multi * 8 ? 1 : 2;
+}
+
+static NSInteger RLExtras(NSArray<RLLine *> *lines) {
+	static NSRegularExpression *censor;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ censor = [NSRegularExpression regularExpressionWithPattern:@"\\*{2,}|\\w\\*+\\w" options:0 error:nil]; });
+	BOOL clean = YES, duet = NO, bg = NO;
+	for (RLLine *l in lines) {
+		bg |= l.bg.count > 0;
+		duet |= l.right;
+		NSString *s = [[[l.main arrayByAddingObjectsFromArray:l.bg ?: @[]] valueForKey:@"text"] componentsJoinedByString:@" "];
+		if (clean && [censor firstMatchInString:s options:0 range:NSMakeRange(0, s.length)]) clean = NO;
+	}
+	return clean * 4 + duet * 2 + bg;
+}
+
+static NSString *RLScriptOf(NSArray<RLLine *> *lines) {
+	NSCharacterSet *letter = NSCharacterSet.letterCharacterSet;
+	NSUInteger hangul = 0, cjk = 0, letters = 0;
+	for (RLLine *l in lines) {
+		NSString *s = [[l.main valueForKey:@"text"] componentsJoinedByString:@""];
+		for (NSUInteger i = 0; i < s.length; i++) {
+			unichar c = [s characterAtIndex:i];
+			if (![letter characterIsMember:c]) continue;
+			letters++;
+			if ((c >= 0xAC00 && c <= 0xD7A3) || (c >= 0x1100 && c <= 0x11FF) || (c >= 0x3130 && c <= 0x318F)) hangul++;
+			else if ((c >= 0x3040 && c <= 0x30FF) || (c >= 0x3400 && c <= 0x9FFF)) cjk++;
+		}
+	}
+	return [NSString stringWithFormat:@"%d%d", hangul * 20 > letters, cjk * 20 > letters];
+}
+
+static NSDictionary<NSString *, NSNumber *> *RLStarts(NSArray<RLLine *> *lines) {
+	NSMutableDictionary *m = [NSMutableDictionary dictionary];
+	NSCountedSet *keys = [NSCountedSet set];
 	for (RLLine *l in lines)
-		for (RLSyl *s in l.main)
-			if (s.end - s.start > 0.001) return 2;
-	return 0;
+		if (l.key.length >= 4) [keys addObject:l.key], m[l.key] = @(l.start);
+	for (NSString *k in keys)
+		if ([keys countForObject:k] > 1) [m removeObjectForKey:k];
+	return m;
+}
+
+static double RLOffset(NSDictionary *a, NSDictionary *b) {
+	NSMutableArray<NSNumber *> *d = [NSMutableArray array];
+	[a enumerateKeysAndObjectsUsingBlock:^(NSString *k, NSNumber *t, BOOL *stop) {
+		if (b[k]) [d addObject:@(t.doubleValue - [b[k] doubleValue])];
+	}];
+	if (d.count < 3) return NAN;
+	return [[d sortedArrayUsingSelector:@selector(compare:)][d.count / 2] doubleValue];
 }
 
 static NSSet<NSString *> *RLGrams(NSArray<RLLine *> *lines) {
@@ -332,11 +408,13 @@ static BOOL RLSameWords(NSSet *a, NSSet *b) {
 @interface RLJob : NSObject
 @property (nonatomic) NSMutableArray *dones, *keeps, *settles;
 @property (nonatomic) NSArray<RLLine *> *lines;
-@property (nonatomic, copy) NSString *source, *pick;
+@property (nonatomic, copy) NSString *source, *pick, *script;
 @property (nonatomic) NSData *payload;
-@property (nonatomic) NSInteger score;
+@property (nonatomic) NSInteger score, timing, extras, agree;
+@property (nonatomic) BOOL shifted, minority;
 @property (nonatomic) NSMutableArray<RLJob *> *seen;
 @property (nonatomic) NSSet<NSString *> *grams;
+@property (nonatomic) NSDictionary<NSString *, NSNumber *> *starts;
 @end
 @implementation RLJob
 @end
@@ -348,32 +426,52 @@ static RLJob *RLCandidate(NSString *source, NSData *d, BOOL romanize) {
 	c.lines = lines;
 	c.source = source;
 	c.payload = d;
+	c.timing = RLScore(lines);
+	c.extras = RLExtras(lines);
 	// Musixmatch word timing is often off: its word sync beats line-only sources but loses to any other word source
-	c.score = ([source isEqualToString:@"musixmatch"] ? MIN(RLScore(lines), 1) : RLScore(lines)) * 10 + (NSInteger)(kRLSources.count - [kRLSources indexOfObject:source]);
+	NSInteger timing = c.timing < 2 ? MIN(c.timing, 0) : [source isEqualToString:@"musixmatch"] ? 1 : 2;
+	c.score = timing * 80 + c.extras * 10 + (NSInteger)(kRLSources.count - [kRLSources indexOfObject:source]);
 	c.grams = RLGrams(lines);
+	c.script = RLScriptOf(lines);
+	if (c.timing >= 0) c.starts = RLStarts(lines);
 	return c;
 }
 
 // sources agreeing outrank better timing (a source can answer another song with the same title); the user's pick outranks both
-static RLJob *RLBest(NSArray<RLJob *> *seen, NSString *pick, NSInteger *agree) {
+static NSInteger RLRank(RLJob *x, NSArray<RLJob *> *seen, NSString *pick) {
+	NSCountedSet *scripts = [NSCountedSet set];
+	NSUInteger top = 0;
+	for (RLJob *y in seen) [scripts addObject:y.script];
+	for (NSString *s in scripts) top = MAX(top, [scripts countForObject:s]);
+	NSInteger n = 0, compared = 0, off = 0;
+	for (RLJob *y in seen) {
+		if (y == x || !RLSameWords(x.grams, y.grams)) continue;
+		n++;
+		double o = x.starts && y.starts ? RLOffset(x.starts, y.starts) : NAN;
+		if (isnan(o)) continue;
+		compared++;
+		off += fabs(o) > 1.0;
+	}
+	x.agree = n;
+	x.shifted = compared >= 2 && off * 2 > compared;
+	x.minority = [scripts countForObject:x.script] < top;
+	return ([x.source isEqualToString:pick] ? 100000000 : 0) + n * 10000 - x.minority * 1000 - x.shifted * 300 + x.score;
+}
+
+static RLJob *RLBest(NSArray<RLJob *> *seen, NSString *pick) {
 	RLJob *best;
 	NSInteger bestRank = NSIntegerMin;
 	for (RLJob *x in seen) {
-		NSInteger n = 0;
-		for (RLJob *y in seen) n += y != x && RLSameWords(x.grams, y.grams);
-		NSInteger rank = ([x.source isEqualToString:pick] ? 1000000 : 0) + n * 100 + x.score;
-		if (rank <= bestRank) continue;
-		bestRank = rank, best = x;
-		if (agree) *agree = n;
+		NSInteger rank = RLRank(x, seen, pick);
+		if (rank > bestRank) bestRank = rank, best = x;
 	}
 	return best;
 }
 
 static BOOL RLChoose(RLJob *j) {
-	NSInteger agree = 0;
-	RLJob *best = RLBest(j.seen, j.pick, &agree);
+	RLJob *best = RLBest(j.seen, j.pick);
 	if (!best || best.lines == j.lines) return NO;
-	RLLog(@"%@: %lu lines (score %ld, %ld agree%@)%@", best.source, (unsigned long)best.lines.count, (long)best.score, (long)agree, [best.source isEqualToString:j.pick] ? @", picked" : @"", j.lines ? [@" replacing " stringByAppendingString:j.source] : @"");
+	RLLog(@"%@: %lu lines (score %ld, %ld agree%@)%@", best.source, (unsigned long)best.lines.count, (long)best.score, (long)best.agree, [best.source isEqualToString:j.pick] ? @", picked" : @"", j.lines ? [@" replacing " stringByAppendingString:j.source] : @"");
 	j.lines = best.lines;
 	j.source = best.source;
 	return YES;
@@ -498,7 +596,7 @@ void RLProviders(NSString *title, NSString *artist, void (^done)(NSArray<NSStrin
 		if (!j && (j = RLFromDisk(RLDiskPath(key), RLBool(@"romanize", NO)))) [gLyricsCache setObject:j forKey:key];
 		NSArray *have = [j.seen valueForKey:@"source"] ?: @[];
 		NSArray *sources = [kRLSources filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"SELF IN %@", have]];
-		NSString *autoSource = RLBest(j.seen, nil, NULL).source;
+		NSString *autoSource = RLBest(j.seen, nil).source;
 		dispatch_async(dispatch_get_main_queue(), ^{ done(sources, autoSource); });
 	});
 }
