@@ -27,7 +27,7 @@ static NSString *LTL(NSString *en) {
 	return core ? core(en) : en;
 }
 
-static NSString *const kLayout = @"lt.layout", *const kLabels = @"lt.labels", *const kTint = @"lt.tint", *const kFold = @"lt.fold", *const kOrder = @"lt.order";
+static NSString *const kLayout = @"lt.layout", *const kLabels = @"lt.labels", *const kTint = @"lt.tint", *const kFold = @"lt.fold", *const kOrder = @"lt.order", *const kHidden = @"lt.hidden";
 
 static id LTPref(NSString *key, id fallback) { return [NSUserDefaults.standardUserDefaults objectForKey:key] ?: fallback; }
 
@@ -123,6 +123,16 @@ static NSArray<UIButton *> *LTOrdered(NSArray<UIButton *> *buttons) {
 		return order.count + (b.tag == kExploreTag ? buttons.count : [buttons indexOfObject:b]);
 	};
 	return [buttons sortedArrayUsingComparator:^NSComparisonResult(UIButton *x, UIButton *y) { return [@(rank(x)) compare:@(rank(y))]; }];
+}
+
+static BOOL LTHidden(UIButton *b) {
+	NSArray *hidden = LTPref(kHidden, @[]);
+	return [hidden isKindOfClass:NSArray.class] && [hidden containsObject:@(b.tag)];
+}
+
+static NSArray<UIButton *> *LTShown(NSArray<UIButton *> *buttons) {
+	NSArray *shown = [LTOrdered(buttons) filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(UIButton *b, id _) { return !LTHidden(b); }]];
+	return shown.count ? shown : LTOrdered(buttons);
 }
 
 #pragma mark - Views
@@ -313,7 +323,8 @@ static __weak LTTabs *gTabs;
 		if (!tabClass) { LTLog(@"no UITab (iOS < 18)"); return; }
 		UIViewController * (^page)(id) = ^UIViewController *(id tab) { return [LTPage new]; };
 		NSMutableArray *tabs = [NSMutableArray array];
-		for (UIButton *b in LTOrdered(buttons)) {
+		NSArray<UIButton *> *shown = LTShown(buttons);
+		for (UIButton *b in shown) {
 			id t = b.tag == kExploreTag && search && searchClass
 				? [[searchClass alloc] initWithViewControllerProvider:page]
 				: [[tabClass alloc] initWithTitle:labels ? b.accessibilityLabel ?: @"" : @"" image:[b imageForState:UIControlStateNormal]
@@ -326,6 +337,11 @@ static __weak LTTabs *gTabs;
 		_buttons = buttons;
 		self.tabs = tabs;
 		LTLog(@"tabs %@ layout %ld", tags, (long)gLayout);
+		for (UIButton *b in buttons)
+			if (LTIsSelected(b) && ![shown containsObject:b]) {
+				NSInteger first = shown.firstObject.tag;
+				dispatch_async(dispatch_get_main_queue(), ^{ [self tapTIDAL:first]; });
+			}
 	}
 	for (UIButton *b in buttons) {
 		if (!LTIsSelected(b)) continue;
@@ -361,7 +377,9 @@ static __weak LTTabs *gTabs;
 // Layout 2 keeps search in the pill, but pops it out as its own circle while folded (iOS 27 prominent tab)
 - (void)popSearch:(BOOL)folded {
 	if (![self respondsToSelector:@selector(setProminentTabIdentifier:animated:)]) return;
-	NSString *ident = folded && gLayout == 2 ? [NSString stringWithFormat:@"liquidtab.%ld", (long)kExploreTag] : nil;
+	BOOL hasSearch = NO;
+	for (id t in self.tabs) hasSearch |= [objc_getAssociatedObject(t, &kTag) integerValue] == kExploreTag;
+	NSString *ident = folded && gLayout == 2 && hasSearch ? [NSString stringWithFormat:@"liquidtab.%ld", (long)kExploreTag] : nil;
 	if (ident != self.prominentTabIdentifier && ![ident isEqual:self.prominentTabIdentifier]) [self setProminentTabIdentifier:ident animated:YES];
 }
 
@@ -454,13 +472,16 @@ __attribute__((visibility("default"))) BOOL LTHomeTouch(UITouch *touch) {
 @interface LTOrderPage : UITableViewController
 @end
 @implementation LTOrderPage {
-	NSMutableArray<UIButton *> *_rows;
+	NSMutableArray<UIButton *> *_rows[2];
 }
 
 - (instancetype)init {
 	if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
 		self.title = LTL(@"Tab Order");
-		_rows = [LTOrdered(gTabs.buttons) mutableCopy] ?: [NSMutableArray array];
+		NSArray<UIButton *> *all = LTOrdered(gTabs.buttons) ?: @[];
+		_rows[0] = [LTShown(all) mutableCopy];
+		_rows[1] = [all mutableCopy];
+		[_rows[1] removeObjectsInArray:_rows[0]];
 	}
 	return self;
 }
@@ -470,30 +491,59 @@ __attribute__((visibility("default"))) BOOL LTHomeTouch(UITouch *touch) {
 	[self setEditing:YES animated:NO];
 }
 
-- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return _rows.count; }
+- (void)save {
+	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+	[d setObject:[[_rows[0] arrayByAddingObjectsFromArray:_rows[1]] valueForKey:@"tag"] forKey:kOrder];
+	[d setObject:[_rows[1] valueForKey:@"tag"] forKey:kHidden];
+	[gTabs reload];
+}
+
+- (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 2; }
+- (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return _rows[s].count; }
+
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s ? LTL(@"Hidden") : nil; }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-	return gLayout == 2 ? nil : LTL(@"In layout 3, search always sits on its own at the right.");
+	return s || gLayout == 2 ? nil : LTL(@"In layout 3, search always sits on its own at the right.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
 	UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
 	UIListContentConfiguration *c = UIListContentConfiguration.cellConfiguration;
-	c.text = _rows[ip.row].accessibilityLabel;
-	c.image = [_rows[ip.row] imageForState:UIControlStateNormal];
+	UIButton *b = _rows[ip.section][ip.row];
+	c.text = b.accessibilityLabel;
+	c.image = [b imageForState:UIControlStateNormal];
 	cell.contentConfiguration = c;
 	return cell;
 }
 
-- (UITableViewCellEditingStyle)tableView:(UITableView *)tv editingStyleForRowAtIndexPath:(NSIndexPath *)ip { return UITableViewCellEditingStyleNone; }
-- (BOOL)tableView:(UITableView *)tv shouldIndentWhileEditingRowAtIndexPath:(NSIndexPath *)ip { return NO; }
+- (UITableViewCellEditingStyle)tableView:(UITableView *)tv editingStyleForRowAtIndexPath:(NSIndexPath *)ip {
+	if (ip.section) return UITableViewCellEditingStyleInsert;
+	return _rows[0].count > 1 ? UITableViewCellEditingStyleDelete : UITableViewCellEditingStyleNone;
+}
+
+- (NSString *)tableView:(UITableView *)tv titleForDeleteConfirmationButtonForRowAtIndexPath:(NSIndexPath *)ip { return LTL(@"Hide"); }
+
+- (void)tableView:(UITableView *)tv commitEditingStyle:(UITableViewCellEditingStyle)style forRowAtIndexPath:(NSIndexPath *)ip {
+	NSInteger to = !ip.section;
+	UIButton *b = _rows[ip.section][ip.row];
+	[_rows[ip.section] removeObjectAtIndex:ip.row];
+	[_rows[to] addObject:b];
+	[tv moveRowAtIndexPath:ip toIndexPath:[NSIndexPath indexPathForRow:_rows[to].count - 1 inSection:to]];
+	[self save];
+	dispatch_async(dispatch_get_main_queue(), ^{ [tv reloadData]; });
+}
+
+- (NSIndexPath *)tableView:(UITableView *)tv targetIndexPathForMoveFromRowAtIndexPath:(NSIndexPath *)from toProposedIndexPath:(NSIndexPath *)to {
+	return from.section == 0 && to.section == 1 && _rows[0].count < 2 ? from : to;
+}
 
 - (void)tableView:(UITableView *)tv moveRowAtIndexPath:(NSIndexPath *)from toIndexPath:(NSIndexPath *)to {
-	UIButton *b = _rows[from.row];
-	[_rows removeObjectAtIndex:from.row];
-	[_rows insertObject:b atIndex:to.row];
-	[NSUserDefaults.standardUserDefaults setObject:[_rows valueForKey:@"tag"] forKey:kOrder];
-	[gTabs reload];
+	UIButton *b = _rows[from.section][from.row];
+	[_rows[from.section] removeObjectAtIndex:from.row];
+	[_rows[to.section] insertObject:b atIndex:to.row];
+	[self save];
+	dispatch_async(dispatch_get_main_queue(), ^{ [tv reloadData]; });
 }
 @end
 

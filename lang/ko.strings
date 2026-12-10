@@ -155,6 +155,7 @@
 "Songs added" = "넣는 곡 수";
 "Songs found by their Korean name go on top of Tracks, the first three also on top of Top results, marked with the Korean title.\n\nIf you don't search in Korean, there's no need to use this." = "한글 이름으로 찾은 곡을 Tracks 맨 위에, 앞 3곡은 Top results 위에도 넣어요. 한글 제목을 붙여 표시해요.\n\n한국인이 아니라면 굳이 사용할 필요 없어요.";
 "Tab Order" = "탭 순서";
+"Hide" = "숨기기";
 "In layout 3, search always sits on its own at the right." = "배치 3에선 검색이 항상 오른쪽에 따로 있어요.";
 "Layout" = "배치";
 "3" = "3개";

@@ -181,7 +181,9 @@
 "Pink" = "Pink";
 "Purple" = "Purple";
 "Tab Order" = "Tab Order";
+"Hidden" = "Hidden";
 "In layout 3, search always sits on its own at the right." = "In layout 3, search always sits on its own at the right.";
+"Hide" = "Hide";
 "Layout" = "Layout";
 "3" = "3";
 "Tab bar, search and player apart" = "Tab bar, search and player apart";
@@ -235,7 +237,6 @@
 "Hold a line of the lyrics to read what it means." = "Hold a line of the lyrics to read what it means.";
 "Optional. Works without one; a token is only needed if Genius keeps blocking (free: genius.com/api-clients → New API Client, any name and website → Generate Access Token)." = "Optional. Works without one; a token is only needed if Genius keeps blocking (free: genius.com/api-clients → New API Client, any name and website → Generate Access Token).";
 "Translates Genius's annotations with your own DeepL API key (deepl.com → Account → API keys; free keys ending in :fx work). The key is stored on this iPhone only, unencrypted." = "Translates Genius's annotations with your own DeepL API key (deepl.com → Account → API keys; free keys ending in :fx work). The key is stored on this iPhone only, unencrypted.";
-"Hidden" = "Hidden";
 "Dotted underline" = "Dotted underline";
 "Bar at the side" = "Bar at the side";
 "Access token" = "Access token";
