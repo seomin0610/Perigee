@@ -168,9 +168,17 @@ static void RLKeptPrune(void) {
 	RLLog(@"offline prune: %lu kept, %lu removed, store %lu", (unsigned long)(all.count - removed), (unsigned long)removed, (unsigned long)live.count);
 }
 
-static void RLKeptPruneSoon(void) {
+static void RLKeptPruneSoon(NSArray<NSString *> *gone) {
 	RLKept();
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), gSaveQ, ^{ RLKeptPrune(); });
+	dispatch_async(gSaveQ, ^{
+		for (NSString *tid in gone) {
+			NSMutableDictionary *m = [RLOfflineTrack(tid) mutableCopy];
+			if (!m || [m[@"stored"] boolValue]) continue;
+			m[@"stored"] = @YES;
+			RLKeptSet(tid, m);
+		}
+	});
+	for (NSNumber *s in @[ @5, @60 ]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, s.intValue * NSEC_PER_SEC), gSaveQ, ^{ RLKeptPrune(); });
 }
 
 void RLOfflineTasks(NSData *data) {
@@ -179,20 +187,22 @@ void RLOfflineTasks(NSData *data) {
 	for (NSDictionary *o in RLAs(doc[@"included"], NSArray.class))
 		if (RLAs(o, NSDictionary.class)) inc[[NSString stringWithFormat:@"%@:%@", o[@"type"], o[@"id"]]] = o;
 	BOOL removed = NO;
+	NSMutableArray *gone = [NSMutableArray array];
 	for (NSDictionary *task in RLAs(doc[@"data"], NSArray.class)) {
 		if (!RLAs(task, NSDictionary.class)) continue;
-		if ([RLAs(task[@"attributes"], NSDictionary.class)[@"action"] isEqual:@"REMOVE"]) {
-			removed = YES;
-			continue;
-		}
 		NSDictionary *item = RLAs(RLAs(RLAs(task[@"relationships"], NSDictionary.class)[@"item"], NSDictionary.class)[@"data"], NSDictionary.class);
 		NSString *tid = [item[@"type"] isEqual:@"tracks"] ? RLAs(item[@"id"], NSString.class) : nil;
+		if ([RLAs(task[@"attributes"], NSDictionary.class)[@"action"] isEqual:@"REMOVE"]) {
+			removed = YES;
+			if (tid) [gone addObject:tid];
+			continue;
+		}
 		NSDictionary *track = tid ? RLAs(inc[[@"tracks:" stringByAppendingString:tid]], NSDictionary.class) : nil;
 		if (track && !RLOfflineTrack(tid)) RLKeptAdd(tid, track, inc);
 	}
-	if (removed) RLKeptPruneSoon();
+	if (removed) RLKeptPruneSoon(gone);
 }
 
 __attribute__((constructor)) static void RLOfflineInit(void) {
-	if (!RLCoreOff()) RLKeptPruneSoon();
+	if (!RLCoreOff()) RLKeptPruneSoon(nil);
 }
