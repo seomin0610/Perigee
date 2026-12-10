@@ -16,6 +16,7 @@ Perigee for TIDAL
 | [Privacy](src/Privacy) | Blocks TIDAL's trackers |
 | [Offline](src/Offline) | Download offline tracks from v1 playbackinfo instead of v2 trackManifests |
 | [Loudness](src/Loudness) | Same volume from song to song |
+| [Cache](src/Cache) | Songs start right away from a local cache (needs Secondary Login) |
 | [Karaoke](src/Karaoke) | Turns the vocals down, like a karaoke track |
 | [Monochrome](src/Monochrome) | Plays songs TIDAL won't stream (label-blocked) from [Monochrome](https://github.com/monochrome-music/monochrome), then YouTube Music |
 | [SideloadFix](src/SideloadFix) | Stay logged in after sideloading (always include it) |
