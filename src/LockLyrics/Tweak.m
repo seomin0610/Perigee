@@ -253,7 +253,7 @@ static void LLStar(void) {
 	MPFeedbackCommand *c = MPRemoteCommandCenter.sharedCommandCenter.likeCommand;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
-		c.localizedTitle = c.localizedShortTitle = [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"] ? @"전체화면 가사" : @"Full-Screen Lyrics";
+		c.localizedTitle = c.localizedShortTitle = LLL(@"Full-Screen Lyrics");
 		[c addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
 			[NSUserDefaults.standardUserDefaults setBool:!LLOn(@"full") forKey:@"ll.full"];
 			LLLog(@"star: full %d", LLOn(@"full"));

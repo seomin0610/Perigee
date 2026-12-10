@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <dlfcn.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
 
@@ -20,9 +21,10 @@ static void LTLogLine(NSString *line) {
 	[h closeFile];
 }
 
-static NSString *LTL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static NSString *LTL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 
 static NSString *const kLayout = @"lt.layout", *const kLabels = @"lt.labels", *const kTint = @"lt.tint", *const kFold = @"lt.fold", *const kOrder = @"lt.order";
@@ -31,18 +33,18 @@ static id LTPref(NSString *key, id fallback) { return [NSUserDefaults.standardUs
 
 static NSArray<NSArray *> *LTTints(void) {
 	return @[
-		@[ @"", @"Default", @"기본", UIColor.labelColor ], @[ @"blue", @"Blue", @"파랑", UIColor.systemBlueColor ],
-		@[ @"cyan", @"Cyan", @"청록", UIColor.systemCyanColor ], @[ @"mint", @"Mint", @"민트", UIColor.systemMintColor ],
-		@[ @"green", @"Green", @"초록", UIColor.systemGreenColor ], @[ @"yellow", @"Yellow", @"노랑", UIColor.systemYellowColor ],
-		@[ @"orange", @"Orange", @"주황", UIColor.systemOrangeColor ], @[ @"red", @"Red", @"빨강", UIColor.systemRedColor ],
-		@[ @"pink", @"Pink", @"분홍", UIColor.systemPinkColor ], @[ @"purple", @"Purple", @"보라", UIColor.systemPurpleColor ],
+		@[ @"", LTL(@"Default"), UIColor.labelColor ], @[ @"blue", LTL(@"Blue"), UIColor.systemBlueColor ],
+		@[ @"cyan", LTL(@"Cyan"), UIColor.systemCyanColor ], @[ @"mint", LTL(@"Mint"), UIColor.systemMintColor ],
+		@[ @"green", LTL(@"Green"), UIColor.systemGreenColor ], @[ @"yellow", LTL(@"Yellow"), UIColor.systemYellowColor ],
+		@[ @"orange", LTL(@"Orange"), UIColor.systemOrangeColor ], @[ @"red", LTL(@"Red"), UIColor.systemRedColor ],
+		@[ @"pink", LTL(@"Pink"), UIColor.systemPinkColor ], @[ @"purple", LTL(@"Purple"), UIColor.systemPurpleColor ],
 	];
 }
 
 static UIColor *LTTint(void) {
 	id name = LTPref(kTint, @"");
 	for (NSArray *t in LTTints())
-		if ([t[0] isEqual:name]) return t[3];
+		if ([t[0] isEqual:name]) return t[2];
 	return UIColor.labelColor;
 }
 
@@ -457,7 +459,7 @@ __attribute__((visibility("default"))) BOOL LTHomeTouch(UITouch *touch) {
 
 - (instancetype)init {
 	if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
-		self.title = LTL(@"Tab Order", @"탭 순서");
+		self.title = LTL(@"Tab Order");
 		_rows = [LTOrdered(gTabs.buttons) mutableCopy] ?: [NSMutableArray array];
 	}
 	return self;
@@ -471,7 +473,7 @@ __attribute__((visibility("default"))) BOOL LTHomeTouch(UITouch *touch) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return _rows.count; }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-	return gLayout == 2 ? nil : LTL(@"In layout 3, search always sits on its own at the right.", @"배치 3에선 검색이 항상 오른쪽에 따로 있어요.");
+	return gLayout == 2 ? nil : LTL(@"In layout 3, search always sits on its own at the right.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -501,23 +503,23 @@ __attribute__((visibility("default"))) BOOL LTHomeTouch(UITouch *touch) {
 + (NSArray *)ttSections {
 	void (^apply)(id) = ^(id v) { [gTabs reload]; };
 	NSMutableArray *tints = [NSMutableArray array];
-	for (NSArray *t in LTTints()) [tints addObject:@[ t[0], LTL(t[1], t[2]) ]];
+	for (NSArray *t in LTTints()) [tints addObject:@[ t[0], t[1] ]];
 	return @[
-		@{ @"items": @[ @{ @"type": @"choice", @"key": kLayout, @"default": @2, @"title": LTL(@"Layout", @"배치"),
+		@{ @"items": @[ @{ @"type": @"choice", @"key": kLayout, @"default": @2, @"title": LTL(@"Layout"),
 		                   @"options": @[
-			                   @[ @3, LTL(@"3", @"3개"), LTL(@"Tab bar, search and player apart", @"탭 바, 검색, 재생 바 따로") ],
-			                   @[ @2, LTL(@"2", @"2개"), LTL(@"Search at the right end of the tab bar", @"검색을 탭 바 오른쪽 끝으로") ],
+			                   @[ @3, LTL(@"3"), LTL(@"Tab bar, search and player apart") ],
+			                   @[ @2, LTL(@"2"), LTL(@"Search at the right end of the tab bar") ],
 		                   ],
 		                   @"set": ^(id v) {
 			                   gLayout = [v integerValue] == 2 ? 2 : 3;
 			                   [gTabs reload];
 		                   } },
-		                @{ @"type": @"page", @"title": LTL(@"Tab Order", @"탭 순서"), @"page": ^UIViewController *{ return [LTOrderPage new]; } } ] },
-		@{ @"header": LTL(@"Look", @"모양"),
+		                @{ @"type": @"page", @"title": LTL(@"Tab Order"), @"page": ^UIViewController *{ return [LTOrderPage new]; } } ] },
+		@{ @"header": LTL(@"Look"),
 		   @"items": @[
-			   @{ @"type": @"switch", @"key": kLabels, @"default": @YES, @"title": LTL(@"Tab names", @"탭 이름"), @"set": apply },
-			   @{ @"type": @"choice", @"key": kTint, @"default": @"", @"title": LTL(@"Selected tab color", @"선택한 탭 색"), @"options": tints, @"set": apply },
-			   @{ @"type": @"switch", @"key": kFold, @"default": @YES, @"title": LTL(@"Shrink while scrolling", @"스크롤하면 작게"),
+			   @{ @"type": @"switch", @"key": kLabels, @"default": @YES, @"title": LTL(@"Tab names"), @"set": apply },
+			   @{ @"type": @"choice", @"key": kTint, @"default": @"", @"title": LTL(@"Selected tab color"), @"options": tints, @"set": apply },
+			   @{ @"type": @"switch", @"key": kFold, @"default": @YES, @"title": LTL(@"Shrink while scrolling"),
 			      @"set": ^(id v) {
 				      gFold = [v boolValue];
 				      [gTabs applyFold];

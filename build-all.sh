@@ -35,6 +35,7 @@ src/Haptics/TidalHaptics.dylib
 src/Core/TidalCore.dylib
 "
 
+python3 -I lang/extract.py >/dev/null
 for d in $dylibs; do ./"$(dirname "$d")"/build.sh; done
 src/WatchLyrics/build.sh
 

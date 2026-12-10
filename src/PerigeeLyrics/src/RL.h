@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <dlfcn.h>
 
 #define RLLog(fmt, ...) RLLogLine([NSString stringWithFormat:fmt, ##__VA_ARGS__])
 void RLLogLine(NSString *line);
@@ -173,7 +174,8 @@ BOOL RLLoopMayPlay(void);
 void RLClearCache(void);
 void RLReplay(void);
 
-static inline NSString *RLL(NSString *en, NSString *ko) {
-	NSInteger lang = (NSInteger)RLNum(@"lang", 0);
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static inline NSString *RLL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }

@@ -258,7 +258,7 @@ static NSArray<RLFigure *> *RLChart(NSArray<RLLine *> *lines, CGFloat w, CGFloat
 				[stars addObject:s];
 			}
 			for (NSUInteger e = 0; e < c->e * 2u; e++) [edges addObject:@(kSkyEdges[c->edge * 2 + e])];
-			f->name = RLL(@(c->en), @(c->ko));
+			f->name = RLL(@(c->en));
 			f->nameAt = CGPointMake(centre.x, centre.y + bottom + 34);
 		} else {
 			CGFloat spread = MIN(w * 0.74, k * w * 0.15), y = 0;

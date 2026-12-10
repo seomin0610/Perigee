@@ -724,20 +724,20 @@ static double RLSmooth(double p) {
 
 - (void)build {
 	for (UIView *v in _stack.arrangedSubviews) [v removeFromSuperview];
-	self.title = RLL(@"Perigee Lyrics", @"Perigee 가사");
-	UISegmentedControl *lang = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Auto", @"자동"), @"English", @"한국어" ]];
+	self.title = RLL(@"Perigee Lyrics");
+	UISegmentedControl *lang = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Auto"), @"English", @"한국어" ]];
 	lang.selectedSegmentIndex = (NSInteger)RLNum(@"lang", 0);
 	[lang addAction:[UIAction actionWithHandler:^(UIAction *a) {
 		RLSet(@"lang", @(((UISegmentedControl *)a.sender).selectedSegmentIndex));
 		RLSettingsChanged(@"lang");
 		dispatch_async(dispatch_get_main_queue(), ^{ [self build]; });
 	}] forControlEvents:UIControlEventValueChanged];
-	[self row:RLL(@"Language", @"언어") control:lang];
+	[self row:RLL(@"Language") control:lang];
 
-	[self toggle:@"enabled" title:RLL(@"Use Perigee Lyrics", @"Perigee 가사 사용") def:YES];
+	[self toggle:@"enabled" title:RLL(@"Use Perigee Lyrics") def:YES];
 	NSString *song = RLStore.shared.title, *by = RLStore.shared.artist, *now = RLSourceName(RLStore.shared.lines);
 	if (song && by && now) {
-		NSString *autoWord = RLL(@"Auto", @"자동");
+		NSString *autoWord = RLL(@"Auto");
 		UIButtonConfiguration *pc = [UIButtonConfiguration grayButtonConfiguration];
 		pc.title = [RLSourceLabel(RLPicked(song, by)) isEqualToString:now] ? now : [NSString stringWithFormat:@"%@ (%@)", autoWord, now];
 		UIButton *src = [UIButton buttonWithConfiguration:pc primaryAction:nil];
@@ -767,17 +767,17 @@ static double RLSmooth(double p) {
 			});
 		}] ]];
 		src.showsMenuAsPrimaryAction = YES;
-		[self row:RLL(@"Lyrics Provider", @"가사 제공자") control:src];
+		[self row:RLL(@"Lyrics Provider") control:src];
 	}
-	[self toggle:@"backdrop" title:RLL(@"Custom Backdrop (Kawarp)", @"배경 효과 (Kawarp)") def:YES];
-	[self toggle:@"motion" title:RLL(@"Animate Backdrop", @"배경 움직임") def:YES];
-	[self toggle:@"fadeTint" title:RLL(@"Auto Bottom Fade Color", @"하단 그라데이션 색 자동 선택") def:YES];
-	[self toggle:@"animCover" title:RLL(@"Animated Covers", @"움직이는 앨범 커버") def:YES];
-	[self toggle:@"artistArt" title:RLL(@"Artist Logos & Banners", @"아티스트 로고와 배너") def:YES];
+	[self toggle:@"backdrop" title:RLL(@"Custom Backdrop (Kawarp)") def:YES];
+	[self toggle:@"motion" title:RLL(@"Animate Backdrop") def:YES];
+	[self toggle:@"fadeTint" title:RLL(@"Auto Bottom Fade Color") def:YES];
+	[self toggle:@"animCover" title:RLL(@"Animated Covers") def:YES];
+	[self toggle:@"artistArt" title:RLL(@"Artist Logos & Banners") def:YES];
 	[self toggle:@"canvas" title:@"Spotify Canvas" def:YES];
-	[self toggle:@"romanize" title:RLL(@"Romanize Lyrics", @"로마자 표기") def:NO];
-	[self toggle:@"tr" title:RLL(@"Show Translation", @"번역 표시") def:NO];
-	NSLocale *names = [NSLocale localeWithLocaleIdentifier:RLL(@"en", @"ko")];
+	[self toggle:@"romanize" title:RLL(@"Romanize Lyrics") def:NO];
+	[self toggle:@"tr" title:RLL(@"Show Translation") def:NO];
+	NSLocale *names = [NSLocale localeWithLocaleIdentifier:RLL(@"en")];
 	NSMutableArray<UIAction *> *langs = [NSMutableArray array];
 	for (NSString *code in kRLTrLangs) {
 		UIAction *pick = [UIAction actionWithTitle:[names localizedStringForLanguageCode:code] ?: code image:nil identifier:nil handler:^(UIAction *a) {
@@ -791,12 +791,12 @@ static double RLSmooth(double p) {
 	trLang.menu = [UIMenu menuWithChildren:langs];
 	trLang.showsMenuAsPrimaryAction = YES;
 	trLang.changesSelectionAsPrimaryAction = YES;
-	[self row:RLL(@"Translation Language", @"번역 언어") control:trLang];
+	[self row:RLL(@"Translation Language") control:trLang];
 	NSArray<RLLine *> *trLines = RLStore.shared.lines;
 	if (song && by && trLines.count) {
-		NSString *lang = RLTrLang(), *autoWord = RLL(@"Auto", @"자동"), *trackId = RLSeen(song, RLStore.shared.duration)[3];
+		NSString *lang = RLTrLang(), *autoWord = RLL(@"Auto"), *trackId = RLSeen(song, RLStore.shared.duration)[3];
 		NSString *(^label)(NSString *) = ^NSString *(NSString *s) {
-			return !s ? autoWord : [s isEqualToString:@"lyrics"] ? RLSourceName(trLines) ?: RLL(@"Lyrics", @"가사") : RLTrLabel(s);
+			return !s ? autoWord : [s isEqualToString:@"lyrics"] ? RLSourceName(trLines) ?: RLL(@"Lyrics") : RLTrLabel(s);
 		};
 		UIButtonConfiguration *tc = [UIButtonConfiguration grayButtonConfiguration];
 		tc.title = label(RLTrPicked(song, by, lang));
@@ -814,15 +814,15 @@ static double RLSmooth(double p) {
 				NSString *picked = RLTrPicked(song, by, lang);
 				NSUInteger keyed = [trLines indexesOfObjectsPassingTest:^BOOL(RLLine *l, NSUInteger i, BOOL *stop) { return l.key.length > 0; }].count;
 				UIAction *a = [UIAction actionWithTitle:autoWord image:nil identifier:nil handler:^(UIAction *x) { useTr(nil); }];
-				a.subtitle = RLL(@"Fills each line from the first provider that has it", @"줄마다 먼저 있는 제공자로 채워요");
+				a.subtitle = RLL(@"Fills each line from the first provider that has it");
 				a.state = picked ? UIMenuElementStateOff : UIMenuElementStateOn;
 				NSMutableArray<UIMenuElement *> *menu = [NSMutableArray arrayWithObject:a];
 				for (NSArray *it in items) {
 					NSString *s = it[0];
 					NSInteger n = [it[1] integerValue];
 					UIAction *p = [UIAction actionWithTitle:label(s) image:nil identifier:nil handler:^(UIAction *x) { useTr(s); }];
-					p.subtitle = n < 0 ? RLL(@"Asked when picked, can take a minute", @"고르면 요청해요, 1분 넘게 걸릴 수 있어요")
-					                   : [NSString stringWithFormat:RLL(@"%ld of %lu lines", @"%2$lu줄 중 %1$ld줄"), (long)n, (unsigned long)keyed];
+					p.subtitle = n < 0 ? RLL(@"Asked when picked, can take a minute")
+					                   : [NSString stringWithFormat:RLL(@"%ld of %lu lines"), (long)n, (unsigned long)keyed];
 					p.state = [s isEqualToString:picked] ? UIMenuElementStateOn : UIMenuElementStateOff;
 					[menu addObject:p];
 				}
@@ -830,15 +830,15 @@ static double RLSmooth(double p) {
 			});
 		}] ]];
 		trSrc.showsMenuAsPrimaryAction = YES;
-		[self row:RLL(@"Translation Provider", @"번역 제공자") control:trSrc];
+		[self row:RLL(@"Translation Provider") control:trSrc];
 	}
-	UISegmentedControl *trPos = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Below", @"아래"), RLL(@"Above", @"위") ]];
+	UISegmentedControl *trPos = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Below"), RLL(@"Above") ]];
 	trPos.selectedSegmentIndex = RLNum(@"trPos", 0) > 0;
 	[trPos addAction:[UIAction actionWithHandler:^(UIAction *a) {
 		RLSet(@"trPos", @(((UISegmentedControl *)a.sender).selectedSegmentIndex));
 		RLSettingsChanged(@"trPos");
 	}] forControlEvents:UIControlEventValueChanged];
-	[self row:RLL(@"Translation Position", @"번역 위치") control:trPos];
+	[self row:RLL(@"Translation Position") control:trPos];
 	UITextField *spicy = [UITextField new];
 	spicy.placeholder = @"sl_pk_…";
 	spicy.text = [RLDefaults stringForKey:@"rl.spicyKey"];
@@ -859,41 +859,41 @@ static double RLSmooth(double p) {
 		RLSettingsChanged(@"spicyKey");
 		dispatch_async(dispatch_get_main_queue(), ^{ [weakSpicy build]; });
 	}] forControlEvents:UIControlEventEditingDidEnd];
-	[self row:RLL(@"Spicy Lyrics Key", @"Spicy Lyrics 키") control:spicy];
+	[self row:RLL(@"Spicy Lyrics Key") control:spicy];
 	NSString *spicyKey = [RLDefaults stringForKey:@"rl.spicyKey"] ?: @"", *refused = [RLDefaults stringForKey:@"rl.spicyRefused"];
 	UILabel *spicyNote = [UILabel new];
 	spicyNote.font = [UIFont systemFontOfSize:13];
 	spicyNote.textColor = refused || [spicyKey hasPrefix:@"sl_sk_"] ? UIColor.systemRedColor : UIColor.secondaryLabelColor;
 	spicyNote.numberOfLines = 0;
-	spicyNote.text = refused ? [NSString stringWithFormat:RLL(@"Key rejected (%@). In the dashboard, client access must allow \"No origin header\".", @"키가 거절됐어요 (%@). 대시보드의 client access에서 \"No origin header\"를 허용해야 해요."), refused]
-		: [spicyKey hasPrefix:@"sl_sk_"] ? RLL(@"That's a secret key. Paste the publishable key (sl_pk_…).", @"secret 키예요. publishable 키(sl_pk_…)를 넣어주세요.")
-		: RLHasDefaultSpicyKey() ? (spicyKey.length ? RLL(@"Using the key you entered. Clear it to use the built-in one.", @"직접 입력한 키를 쓰는 중이에요. 지우면 기본 키를 써요.") : RLL(@"Using the built-in key. Paste your own to replace it.", @"기본 키를 쓰는 중이에요. 바꾸려면 본인 키를 넣으세요."))
-		: RLL(@"Optional. Needs a free key of your own: developers.spicylyrics.org → create an application → turn on client access with \"No origin header\" allowed → paste the publishable key.", @"선택 사항. 본인 무료 키가 필요해요: developers.spicylyrics.org에서 앱 만들기 → client access 켜고 \"No origin header\" 허용 → publishable 키 붙여넣기.");
+	spicyNote.text = refused ? [NSString stringWithFormat:RLL(@"Key rejected (%@). In the dashboard, client access must allow \"No origin header\"."), refused]
+		: [spicyKey hasPrefix:@"sl_sk_"] ? RLL(@"That's a secret key. Paste the publishable key (sl_pk_…).")
+		: RLHasDefaultSpicyKey() ? (spicyKey.length ? RLL(@"Using the key you entered. Clear it to use the built-in one.") : RLL(@"Using the built-in key. Paste your own to replace it."))
+		: RLL(@"Optional. Needs a free key of your own: developers.spicylyrics.org → create an application → turn on client access with \"No origin header\" allowed → paste the publishable key.");
 	[_stack addArrangedSubview:spicyNote];
-	[self toggle:@"blurInactive" title:RLL(@"Blur Inactive", @"비활성 줄 흐리게") def:YES];
-	[self toggle:@"dots" title:RLL(@"Dots During Instrumental Breaks", @"간주 중 점 표시") def:YES];
-	[self toggle:@"brackets" title:RLL(@"Bracketed Ad-libs & Duets", @"괄호 속 애드리브와 듀엣 분리") def:YES];
-	[self toggle:@"dimSub" title:RLL(@"Dim Translations & Background Vocals", @"번역과 배경 보컬 어둡게") def:YES];
-	[self toggle:@"duetVoice" title:RLL(@"Split Duets by Voice", @"목소리로 듀엣 나누기") def:YES];
-	[self toggle:@"rise" title:RLL(@"Rising Words (Syllable style)", @"단어 떠오름 효과 (음절 스타일)") def:YES];
-	[self toggle:@"realStars" title:RLL(@"Real Constellations (Constellations style)", @"실제 별자리 (별자리 스타일)") def:YES];
-	[self toggle:@"bounce" title:RLL(@"Staggered Scroll (lines follow one by one)", @"줄이 하나씩 따라오는 스크롤") def:YES];
-	[self toggle:@"replayOnRecord" title:RLL(@"Restart from 0 when screen recording starts", @"화면 녹화 시작하면 처음부터 다시 재생") def:NO];
-	[self toggle:@"shakeOpen" title:RLL(@"Shake to Open Settings", @"흔들어서 설정 열기") def:YES];
-	[self toggle:@"holdOpen" title:RLL(@"Long Press Lyrics Button to Open Settings", @"가사 버튼 꾹 눌러서 설정 열기") def:YES];
-	UISegmentedControl *style = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Line", @"줄"), RLL(@"Word", @"단어"), RLL(@"Syllable", @"음절"), RLL(@"Stars", @"별자리"), RLL(@"Ink", @"한 줄") ]];
+	[self toggle:@"blurInactive" title:RLL(@"Blur Inactive") def:YES];
+	[self toggle:@"dots" title:RLL(@"Dots During Instrumental Breaks") def:YES];
+	[self toggle:@"brackets" title:RLL(@"Bracketed Ad-libs & Duets") def:YES];
+	[self toggle:@"dimSub" title:RLL(@"Dim Translations & Background Vocals") def:YES];
+	[self toggle:@"duetVoice" title:RLL(@"Split Duets by Voice") def:YES];
+	[self toggle:@"rise" title:RLL(@"Rising Words (Syllable style)") def:YES];
+	[self toggle:@"realStars" title:RLL(@"Real Constellations (Constellations style)") def:YES];
+	[self toggle:@"bounce" title:RLL(@"Staggered Scroll (lines follow one by one)") def:YES];
+	[self toggle:@"replayOnRecord" title:RLL(@"Restart from 0 when screen recording starts") def:NO];
+	[self toggle:@"shakeOpen" title:RLL(@"Shake to Open Settings") def:YES];
+	[self toggle:@"holdOpen" title:RLL(@"Long Press Lyrics Button to Open Settings") def:YES];
+	UISegmentedControl *style = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Line"), RLL(@"Word"), RLL(@"Syllable"), RLL(@"Stars"), RLL(@"Ink") ]];
 	style.selectedSegmentIndex = (NSInteger)RLNum(@"style", 2);
 	[style addAction:[UIAction actionWithHandler:^(UIAction *a) {
 		RLSet(@"style", @(((UISegmentedControl *)a.sender).selectedSegmentIndex));
 		RLSettingsChanged(@"style");
 	}] forControlEvents:UIControlEventValueChanged];
-	[self row:RLL(@"Lyrics Style", @"가사 스타일") control:style];
-	[self slider:@"glow" title:RLL(@"Text Glow", @"글로우") min:0 max:1 def:0.6];
-	[self slider:@"fontScale" title:RLL(@"Font Size (vs. original)", @"글자 크기 (원본 대비)") min:0.7 max:1.5 def:1.14];
+	[self row:RLL(@"Lyrics Style") control:style];
+	[self slider:@"glow" title:RLL(@"Text Glow") min:0 max:1 def:0.6];
+	[self slider:@"fontScale" title:RLL(@"Font Size (vs. original)") min:0.7 max:1.5 def:1.14];
 	UIButtonConfiguration *fc = [UIButtonConfiguration grayButtonConfiguration];
 	fc.title = RLFontName(RLFontMain);
 	__weak typeof(self) weakFont = self;
-	[self row:RLL(@"Fonts", @"폰트") control:[UIButton buttonWithConfiguration:fc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+	[self row:RLL(@"Fonts") control:[UIButton buttonWithConfiguration:fc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
 		UISheetPresentationController *sheet = weakFont.navigationController.sheetPresentationController;
 		[sheet animateChanges:^{ sheet.selectedDetentIdentifier = UISheetPresentationControllerDetentIdentifierLarge; }];
 		[weakFont.navigationController pushViewController:RLFontPage() animated:YES];
@@ -912,7 +912,7 @@ static double RLSmooth(double p) {
 	[self updateOffsetLabel];
 
 	UIButtonConfiguration *lc = [UIButtonConfiguration grayButtonConfiguration];
-	lc.title = RLL(@"Reload Lyrics", @"가사 다시 불러오기");
+	lc.title = RLL(@"Reload Lyrics");
 	__weak typeof(self) weakReload = self;
 	[_stack addArrangedSubview:[UIButton buttonWithConfiguration:lc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
 		RLClearCache();
@@ -921,33 +921,33 @@ static double RLSmooth(double p) {
 	}]]];
 
 	UIButtonConfiguration *canvasConf = [UIButtonConfiguration grayButtonConfiguration];
-	canvasConf.title = RLL(@"Reload Canvas", @"Canvas 다시 받기");
+	canvasConf.title = RLL(@"Reload Canvas");
 	[_stack addArrangedSubview:[UIButton buttonWithConfiguration:canvasConf primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
 		RLCanvasReload();
 		[weakReload dismissViewControllerAnimated:YES completion:nil];
 	}]]];
 
 	UIButtonConfiguration *pc = [UIButtonConfiguration grayButtonConfiguration];
-	pc.title = RLL(@"Replay from Start (for recording)", @"처음부터 다시 재생 (녹화용)");
+	pc.title = RLL(@"Replay from Start (for recording)");
 	[_stack addArrangedSubview:[UIButton buttonWithConfiguration:pc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
 		[weakReload dismissViewControllerAnimated:YES completion:^{ RLReplay(); }];
 	}]]];
 
 	UIButtonConfiguration *rc = [UIButtonConfiguration grayButtonConfiguration];
-	rc.title = RLL(@"Reset to Defaults", @"기본값으로 초기화");
+	rc.title = RLL(@"Reset to Defaults");
 	rc.baseForegroundColor = UIColor.systemRedColor;
 	__weak typeof(self) weakSelf = self;
 	[_stack addArrangedSubview:[UIButton buttonWithConfiguration:rc primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [weakSelf confirmReset]; }]]];
 
 	UILabel *hint = [UILabel new];
-	hint.text = RLL(@"Lyrics late? Tap +. Early? Tap −. Shake the device to open this sheet.", @"가사가 늦으면 +, 빠르면 −. 기기를 흔들면 이 창이 열려요.");
+	hint.text = RLL(@"Lyrics late? Tap +. Early? Tap −. Shake the device to open this sheet.");
 	hint.numberOfLines = 0;
 	hint.font = [UIFont systemFontOfSize:13];
 	hint.textColor = UIColor.secondaryLabelColor;
 	[_stack addArrangedSubview:hint];
 
 	UIButtonConfiguration *cc = [UIButtonConfiguration plainButtonConfiguration];
-	cc.title = RLL(@"Based on Radiant Lyrics (radiant-lyrics.org) by meowarex", @"meowarex의 Radiant Lyrics (radiant-lyrics.org) 기반");
+	cc.title = RLL(@"Based on Radiant Lyrics (radiant-lyrics.org) by meowarex");
 	cc.contentInsets = NSDirectionalEdgeInsetsZero;
 	cc.titleTextAttributesTransformer = ^NSDictionary *(NSDictionary *attrs) {
 		NSMutableDictionary *d = [attrs mutableCopy];
@@ -971,10 +971,10 @@ void RLResetSettings(void) {
 }
 
 - (void)confirmReset {
-	UIAlertController *ac = [UIAlertController alertControllerWithTitle:RLL(@"Reset all settings?", @"설정을 모두 초기화할까요?") message:nil preferredStyle:UIAlertControllerStyleAlert];
-	[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Cancel", @"취소") style:UIAlertActionStyleCancel handler:nil]];
+	UIAlertController *ac = [UIAlertController alertControllerWithTitle:RLL(@"Reset all settings?") message:nil preferredStyle:UIAlertControllerStyleAlert];
+	[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
 	__weak typeof(self) weakSelf = self;
-	[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Reset", @"초기화") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+	[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
 		RLResetSettings();
 		[weakSelf build];
 	}]];
@@ -982,7 +982,7 @@ void RLResetSettings(void) {
 }
 
 - (void)updateOffsetLabel {
-	_offsetLabel.text = [NSString stringWithFormat:RLL(@"Sync Offset  %+.0fms", @"싱크 보정  %+.0fms"), RLNum(@"offsetMs", 0)];
+	_offsetLabel.text = [NSString stringWithFormat:RLL(@"Sync Offset  %+.0fms"), RLNum(@"offsetMs", 0)];
 }
 
 - (UILabel *)row:(NSString *)text control:(UIView *)control {

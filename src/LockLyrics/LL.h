@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <os/log.h>
+#import <dlfcn.h>
 
 static inline void LLLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 static inline void LLLog(NSString *fmt, ...) {
@@ -17,6 +18,12 @@ static inline BOOL LLOn(NSString *k) {
 }
 
 static inline id LLAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
+
+static inline NSString *LLL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
+}
 
 extern NSMutableDictionary<NSString *, NSArray<NSString *> *> *gTidalTitles;
 extern NSURLRequest *gTidalReq;

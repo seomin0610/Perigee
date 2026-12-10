@@ -557,23 +557,23 @@ static void MCResolve(NSString *track, NSURLRequest *manifest, void (^done)(NSAr
 	});
 }
 
-static NSString *MCL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static NSString *MCL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 
 @interface MCSettings : NSObject
 @end
 @implementation MCSettings
 + (NSArray *)ttSections {
-	return @[ @{ @"header": MCL(@"Play from", @"가져올 곳"),
+	return @[ @{ @"header": MCL(@"Play from"),
 		         @"items": @[
-			         @{ @"type": @"switch", @"key": @"mc.monochrome", @"default": @YES, @"title": @"Monochrome", @"detail": MCL(@"Lossless FLAC", @"무손실 FLAC") },
+			         @{ @"type": @"switch", @"key": @"mc.monochrome", @"default": @YES, @"title": @"Monochrome", @"detail": MCL(@"Lossless FLAC") },
 			         @{ @"type": @"switch", @"key": @"mc.youtube", @"default": @YES, @"title": @"YouTube Music",
-			            @"detail": MCL(@"AAC 128 kbps, when Monochrome doesn't have it", @"Monochrome에 없을 때, AAC 128kbps") },
+			            @"detail": MCL(@"AAC 128 kbps, when Monochrome doesn't have it") },
 		         ],
-		         @"footer": MCL(@"Songs TIDAL won't stream in your country play from these instead, in this order.",
-		                        @"TIDAL이 이 나라에서 막은 곡을 여기서 대신 재생해요. 위에서부터 차례로 찾아요.") } ];
+		         @"footer": MCL(@"Songs TIDAL won't stream in your country play from these instead, in this order.") } ];
 }
 @end
 

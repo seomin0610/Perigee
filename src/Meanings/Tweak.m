@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <dlfcn.h>
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import <malloc/malloc.h>
@@ -7,9 +8,10 @@
 
 #define MTLog(fmt, ...) NSLog(@"[TidalMeanings] " fmt, ##__VA_ARGS__)
 
-static NSString *MTL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static NSString *MTL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 static id MTAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 
@@ -120,9 +122,9 @@ static NSString *gGeniusStatus;
 - (void)showCheck {
 	_asked = YES;
 	UIViewController *vc = [UIViewController new];
-	vc.title = MTL(@"Genius check", @"Genius 확인");
+	vc.title = MTL(@"Genius check");
 	vc.view.backgroundColor = UIColor.systemBackgroundColor;
-	vc.navigationItem.prompt = MTL(@"For lyrics meanings: pass the check once", @"가사 해설을 불러오려면 확인을 한 번 통과해 주세요");
+	vc.navigationItem.prompt = MTL(@"For lyrics meanings: pass the check once");
 	vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(closeCheck)];
 	[_web removeFromSuperview];
 	_web.frame = vc.view.bounds;
@@ -274,7 +276,7 @@ static void MTFetch(void) {
 	MTSync();
 	NSString *title = gTitle, *artist = gArtist;
 	NSString *q = [NSString stringWithFormat:@"%@ %@", MTBareTitle(title), MTFirstArtist(artist)];
-	gGeniusStatus = MTL(@"Looking up…", @"찾는 중…");
+	gGeniusStatus = MTL(@"Looking up…");
 	MTGet(@"search", @{ @"q": q, @"per_page": @"10" }, ^(NSDictionary *r, NSInteger status) {
 		NSDictionary *hit = MTSong(r, title, artist);
 		NSNumber *song = hit[@"id"];
@@ -282,10 +284,10 @@ static void MTFetch(void) {
 		gSongURL = MTAs(hit[@"url"], NSString.class);
 		if (!song) {
 			BOOL token = MTGeniusToken().length > 0;
-			gGeniusStatus = r ? [NSString stringWithFormat:MTL(@"Genius has no song “%@” by %@", @"Genius에 “%@” (%@) 곡이 없어요"), title, artist]
-			              : status == 401 && token ? MTL(@"Genius token is wrong", @"Genius 토큰이 틀렸어요")
-			              : status == 403 && !token ? MTL(@"Genius's Cloudflare check didn't pass (it's asked again after restarting TIDAL). Or add a token above.", @"Genius의 Cloudflare 확인을 통과 못 했어요 (TIDAL을 다시 켜면 다시 떠요). 아니면 위에 토큰을 넣어주세요.")
-			              : [NSString stringWithFormat:MTL(@"Genius failed (%ld)", @"Genius 요청 실패 (%ld)"), (long)status];
+			gGeniusStatus = r ? [NSString stringWithFormat:MTL(@"Genius has no song “%@” by %@"), title, artist]
+			              : status == 401 && token ? MTL(@"Genius token is wrong")
+			              : status == 403 && !token ? MTL(@"Genius's Cloudflare check didn't pass (it's asked again after restarting TIDAL). Or add a token above.")
+			              : [NSString stringWithFormat:MTL(@"Genius failed (%ld)"), (long)status];
 			MTLog(@"no Genius song for %@ — %@: %@", title, artist, gGeniusStatus);
 			return;
 		}
@@ -295,7 +297,7 @@ static void MTFetch(void) {
 			MTLog(@"%lu annotations for %@ — %@ (Genius %@)", (unsigned long)meanings.count, title, artist, song);
 			gMeanings = meanings.count ? meanings : nil;
 			unsigned long n = meanings.count;
-			gGeniusStatus = MTL([NSString stringWithFormat:@"%lu annotations for “%@”", n, title], [NSString stringWithFormat:@"“%@” 해설 %lu개", title, n]);
+			gGeniusStatus = [NSString stringWithFormat:MTL(@"%lu annotations for “%@”"), n, title];
 			gMarkGen++;
 			MTSync();
 		});
@@ -352,8 +354,8 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 			NSArray *out = MTAs(json[@"translations"], NSArray.class);
 			dispatch_async(dispatch_get_main_queue(), ^{
 				if (out.count != chunk.count) {
-					gDeepLError = status == 403 ? MTL(@"DeepL: wrong API key", @"DeepL: API 키가 틀렸어요")
-					            : status == 456 ? MTL(@"DeepL: monthly quota used up", @"DeepL: 이번 달 사용량을 다 썼어요")
+					gDeepLError = status == 403 ? MTL(@"DeepL: wrong API key")
+					            : status == 456 ? MTL(@"DeepL: monthly quota used up")
 					            : [NSString stringWithFormat:@"DeepL: %@", err.localizedDescription ?: @(status)];
 					MTLog(@"DeepL %ld %@", (long)status, err);
 				} else {
@@ -412,14 +414,14 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 @implementation MTLanguagePicker
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.title = MTL(@"Translate into", @"번역할 언어");
+	self.title = MTL(@"Translate into");
 }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return MTLanguages().count + 1; }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
 	UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"l"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:@"l"];
 	NSString *code = ip.row ? MTLanguages()[ip.row - 1][0] : nil, *lang = [MTDefaults stringForKey:@"mt.deeplLang"];
 	UIListContentConfiguration *c = UIListContentConfiguration.cellConfiguration;
-	c.text = ip.row ? MTLanguages()[ip.row - 1][1] : MTL(@"Off (original)", @"끄기 (원문)");
+	c.text = ip.row ? MTLanguages()[ip.row - 1][1] : MTL(@"Off (original)");
 	cell.contentConfiguration = c;
 	cell.accessoryType = (code ? [code isEqualToString:lang] : !lang) ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
 	return cell;
@@ -435,7 +437,7 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 @implementation MTSettings
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.title = MTL(@"Lyrics meanings", @"가사 해설");
+	self.title = MTL(@"Lyrics meanings");
 	if (self.navigationController.viewControllers.firstObject == self)
 		self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
 }
@@ -449,23 +451,21 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 3; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return (NSInteger[]){ 3, 1, 2 }[s]; }
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
-	return @[ MTL(@"Lines with meanings", @"해설 있는 줄 표시"), @"Genius", MTL(@"DeepL translation", @"DeepL 번역") ][s];
+	return @[ MTL(@"Lines with meanings"), @"Genius", MTL(@"DeepL translation") ][s];
 }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-	if (s == 0) return MTL(@"Hold a line of the lyrics to read what it means.", @"가사 줄을 길게 누르면 해설을 볼 수 있어요.");
+	if (s == 0) return MTL(@"Hold a line of the lyrics to read what it means.");
 	if (s == 1) {
-		NSString *help = MTL(@"Optional. Works without one; a token is only needed if Genius keeps blocking (free: genius.com/api-clients → New API Client, any name and website → Generate Access Token).",
-		                     @"없어도 돼요. Genius가 계속 막을 때만 필요해요 (무료: genius.com/api-clients → New API Client, 이름과 웹사이트 아무거나 → Generate Access Token).");
+		NSString *help = MTL(@"Optional. Works without one; a token is only needed if Genius keeps blocking (free: genius.com/api-clients → New API Client, any name and website → Generate Access Token).");
 		return gGeniusStatus ? [NSString stringWithFormat:@"%@\n\n%@", gGeniusStatus, help] : help;
 	}
-	return MTL(@"Translates Genius's annotations with your own DeepL API key (deepl.com → Account → API keys; free keys ending in :fx work). The key is stored on this iPhone only, unencrypted.",
-	           @"Genius 해설을 내 DeepL API 키로 번역해요 (deepl.com → 계정 → API 키, :fx로 끝나는 무료 키도 돼요). 키는 이 아이폰에만 저장되고 암호화되지 않아요.");
+	return MTL(@"Translates Genius's annotations with your own DeepL API key (deepl.com → Account → API keys; free keys ending in :fx work). The key is stored on this iPhone only, unencrypted.");
 }
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
 	UITableViewCell *cell = [tv dequeueReusableCellWithIdentifier:@"s"] ?: [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:@"s"];
 	UIListContentConfiguration *c = UIListContentConfiguration.valueCellConfiguration;
 	if (ip.section == 0) {
-		c.text = @[ MTL(@"Off", @"표시 안 함"), MTL(@"Dotted underline", @"점선 밑줄"), MTL(@"Bar at the side", @"옆 세로 막대") ][ip.row];
+		c.text = @[ MTL(@"Hidden"), MTL(@"Dotted underline"), MTL(@"Bar at the side") ][ip.row];
 		c.image = @[ [UIImage systemImageNamed:@"nosign"], [UIImage systemImageNamed:@"text.line.last.and.arrowtriangle.forward"], [UIImage systemImageNamed:@"text.alignleft"] ][ip.row];
 		cell.contentConfiguration = c;
 		cell.accessoryType = ip.row == MTMarkStyle() ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
@@ -473,16 +473,16 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 	}
 	if (ip.section == 1) {
 		NSString *token = MTGeniusToken();
-		c.text = MTL(@"Access token", @"액세스 토큰");
-		c.secondaryText = token.length ? [@"••••" stringByAppendingString:[token substringFromIndex:MAX(0, (NSInteger)token.length - 6)]] : MTL(@"Not set", @"없음");
+		c.text = MTL(@"Access token");
+		c.secondaryText = token.length ? [@"••••" stringByAppendingString:[token substringFromIndex:MAX(0, (NSInteger)token.length - 6)]] : MTL(@"Not set");
 	} else if (ip.row == 0) {
 		NSString *key = MTDeepLKey();
-		c.text = MTL(@"API key", @"API 키");
-		c.secondaryText = key.length ? [@"••••" stringByAppendingString:[key substringFromIndex:MAX(0, (NSInteger)key.length - 6)]] : MTL(@"Not set", @"없음");
+		c.text = MTL(@"API key");
+		c.secondaryText = key.length ? [@"••••" stringByAppendingString:[key substringFromIndex:MAX(0, (NSInteger)key.length - 6)]] : MTL(@"Not set");
 	} else {
 		NSString *lang = MTDeepLLang();
-		c.text = MTL(@"Translate into", @"번역할 언어");
-		c.secondaryText = MTL(@"Off", @"끄기");
+		c.text = MTL(@"Translate into");
+		c.secondaryText = MTL(@"Off");
 		for (NSArray *l in MTLanguages())
 			if ([l[0] isEqualToString:lang]) c.secondaryText = l[1];
 		if (!MTDeepLKey().length) c.textProperties.color = UIColor.secondaryLabelColor;
@@ -509,7 +509,7 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 	[self askKey];
 }
 - (void)askGeniusToken {
-	UIAlertController *ac = [UIAlertController alertControllerWithTitle:MTL(@"Genius access token", @"Genius 액세스 토큰") message:nil preferredStyle:UIAlertControllerStyleAlert];
+	UIAlertController *ac = [UIAlertController alertControllerWithTitle:MTL(@"Genius access token") message:nil preferredStyle:UIAlertControllerStyleAlert];
 	[ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
 		tf.text = MTGeniusToken();
 		tf.placeholder = @"Client Access Token";
@@ -519,8 +519,8 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 	}];
 	__weak MTSettings *ws = self;
 	__weak UIAlertController *wac = ac;
-	[ac addAction:[UIAlertAction actionWithTitle:MTL(@"Cancel", @"취소") style:UIAlertActionStyleCancel handler:nil]];
-	[ac addAction:[UIAlertAction actionWithTitle:MTL(@"Save", @"저장") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+	[ac addAction:[UIAlertAction actionWithTitle:MTL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+	[ac addAction:[UIAlertAction actionWithTitle:MTL(@"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
 		NSString *token = [wac.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 		[MTDefaults setObject:token.length ? token : nil forKey:@"mt.geniusToken"];
 		if (gTitle) MTFetch();
@@ -530,7 +530,7 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 	[self presentViewController:ac animated:YES completion:nil];
 }
 - (void)askKey {
-	UIAlertController *ac = [UIAlertController alertControllerWithTitle:MTL(@"DeepL API key", @"DeepL API 키") message:nil preferredStyle:UIAlertControllerStyleAlert];
+	UIAlertController *ac = [UIAlertController alertControllerWithTitle:MTL(@"DeepL API key") message:nil preferredStyle:UIAlertControllerStyleAlert];
 	[ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
 		tf.text = MTDeepLKey();
 		tf.placeholder = @"xxxxxxxx-xxxx-…:fx";
@@ -540,11 +540,11 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 	}];
 	__weak MTSettings *ws = self;
 	__weak UIAlertController *wac = ac;
-	[ac addAction:[UIAlertAction actionWithTitle:MTL(@"Cancel", @"취소") style:UIAlertActionStyleCancel handler:nil]];
-	[ac addAction:[UIAlertAction actionWithTitle:MTL(@"Save", @"저장") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+	[ac addAction:[UIAlertAction actionWithTitle:MTL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+	[ac addAction:[UIAlertAction actionWithTitle:MTL(@"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
 		NSString *key = [wac.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 		[MTDefaults setObject:key.length ? key : nil forKey:@"mt.deeplKey"];
-		if (key.length && ![MTDefaults stringForKey:@"mt.deeplLang"]) [MTDefaults setObject:MTL(@"EN-US", @"KO") forKey:@"mt.deeplLang"];
+		if (key.length && ![MTDefaults stringForKey:@"mt.deeplLang"]) [MTDefaults setObject:MTL(@"EN-US") forKey:@"mt.deeplLang"];
 		gDeepLError = nil;
 		[ws.tableView reloadData];
 	}]];
@@ -554,39 +554,37 @@ static void MTTranslate(NSArray<NSString *> *bodies, NSString *lang, void (^done
 
 @implementation MTSettings (TTCore)
 + (NSArray *)ttSections {
-	NSMutableArray *langs = [NSMutableArray arrayWithObject:@[ NSNull.null, MTL(@"Off (original)", @"끄기 (원문)") ]];
+	NSMutableArray *langs = [NSMutableArray arrayWithObject:@[ NSNull.null, MTL(@"Off (original)") ]];
 	[langs addObjectsFromArray:MTLanguages()];
 	return @[
-		@{ @"header": MTL(@"Lines with meanings", @"해설 있는 줄 표시"),
-		   @"items": @[ @{ @"type": @"choice", @"key": @"mt.mark", @"default": @1, @"title": MTL(@"Mark", @"표시"),
-		                   @"options": @[ @[ @0, MTL(@"Off", @"표시 안 함") ], @[ @1, MTL(@"Dotted underline", @"점선 밑줄") ], @[ @2, MTL(@"Bar at the side", @"옆 세로 막대") ] ],
+		@{ @"header": MTL(@"Lines with meanings"),
+		   @"items": @[ @{ @"type": @"choice", @"key": @"mt.mark", @"default": @1, @"title": MTL(@"Mark"),
+		                   @"options": @[ @[ @0, MTL(@"Hidden") ], @[ @1, MTL(@"Dotted underline") ], @[ @2, MTL(@"Bar at the side") ] ],
 		                   @"set": ^(id v) {
 			                   gMarkGen++;
 			                   MTSync();
 		                   } } ],
-		   @"footer": MTL(@"Hold a line of the lyrics to read what it means.", @"가사 줄을 길게 누르면 해설을 볼 수 있어요.") },
+		   @"footer": MTL(@"Hold a line of the lyrics to read what it means.") },
 		@{ @"header": @"Genius",
-		   @"items": @[ @{ @"type": @"text", @"key": @"mt.geniusToken", @"secure": @YES, @"placeholder": @"Client Access Token", @"title": MTL(@"Access token", @"액세스 토큰"),
+		   @"items": @[ @{ @"type": @"text", @"key": @"mt.geniusToken", @"secure": @YES, @"placeholder": @"Client Access Token", @"title": MTL(@"Access token"),
 		                   @"set": ^(id v) {
 			                   if (gTitle) MTFetch();
 		                   } } ],
 		   @"footer": ^NSString * {
-			   NSString *help = MTL(@"Optional. Works without one; a token is only needed if Genius keeps blocking (free: genius.com/api-clients → New API Client, any name and website → Generate Access Token).",
-			                        @"없어도 돼요. Genius가 계속 막을 때만 필요해요 (무료: genius.com/api-clients → New API Client, 이름과 웹사이트 아무거나 → Generate Access Token).");
+			   NSString *help = MTL(@"Optional. Works without one; a token is only needed if Genius keeps blocking (free: genius.com/api-clients → New API Client, any name and website → Generate Access Token).");
 			   return gGeniusStatus ? [NSString stringWithFormat:@"%@\n\n%@", gGeniusStatus, help] : help;
 		   } },
-		@{ @"header": MTL(@"DeepL translation", @"DeepL 번역"),
+		@{ @"header": MTL(@"DeepL translation"),
 		   @"items": @[
-			   @{ @"type": @"text", @"key": @"mt.deeplKey", @"secure": @YES, @"placeholder": @"xxxxxxxx-xxxx-…:fx", @"title": MTL(@"API key", @"API 키"),
+			   @{ @"type": @"text", @"key": @"mt.deeplKey", @"secure": @YES, @"placeholder": @"xxxxxxxx-xxxx-…:fx", @"title": MTL(@"API key"),
 			      @"set": ^(id v) {
-				      if (v && ![MTDefaults stringForKey:@"mt.deeplLang"]) [MTDefaults setObject:MTL(@"EN-US", @"KO") forKey:@"mt.deeplLang"];
+				      if (v && ![MTDefaults stringForKey:@"mt.deeplLang"]) [MTDefaults setObject:MTL(@"EN-US") forKey:@"mt.deeplLang"];
 				      gDeepLError = nil;
 			      } },
-			   @{ @"type": @"choice", @"key": @"mt.deeplLang", @"title": MTL(@"Translate into", @"번역할 언어"), @"options": langs,
+			   @{ @"type": @"choice", @"key": @"mt.deeplLang", @"title": MTL(@"Translate into"), @"options": langs,
 			      @"enabled": ^BOOL { return MTDeepLKey().length > 0; } },
 		   ],
-		   @"footer": MTL(@"Translates Genius's annotations with your own DeepL API key (deepl.com → Account → API keys; free keys ending in :fx work). The key is stored on this iPhone only, unencrypted.",
-		                  @"Genius 해설을 내 DeepL API 키로 번역해요 (deepl.com → 계정 → API 키, :fx로 끝나는 무료 키도 돼요). 키는 이 아이폰에만 저장되고 암호화되지 않아요.") },
+		   @"footer": MTL(@"Translates Genius's annotations with your own DeepL API key (deepl.com → Account → API keys; free keys ending in :fx work). The key is stored on this iPhone only, unencrypted.") },
 	];
 }
 @end
@@ -612,7 +610,7 @@ static void MTOpenSettings(UIViewController *from) {
 
 static UIView *MTBadge(NSInteger author) {
 	NSString *symbol = @[ @"checkmark.seal.fill", @"checkmark.circle", @"person.2" ][author];
-	NSString *title = @[ MTL(@"Artist", @"아티스트"), MTL(@"Genius editors", @"Genius 편집자"), MTL(@"Community", @"커뮤니티") ][author];
+	NSString *title = @[ MTL(@"Artist"), MTL(@"Genius editors"), MTL(@"Community") ][author];
 	UIColor *color = @[ UIColor.systemYellowColor, UIColor.systemGreenColor, UIColor.systemGrayColor ][author];
 	UIButtonConfiguration *c = UIButtonConfiguration.tintedButtonConfiguration;
 	c.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
@@ -659,7 +657,7 @@ static UILabel *MTLabel(NSString *text, UIFont *font, UIColor *color) {
 	UIButton *gear = [UIButton systemButtonWithImage:[UIImage systemImageNamed:@"gearshape"] target:self action:@selector(settings)];
 	gear.tintColor = UIColor.secondaryLabelColor;
 	UIButtonConfiguration *lc = UIButtonConfiguration.plainButtonConfiguration;
-	lc.attributedTitle = [[NSAttributedString alloc] initWithString:MTL(@"View on Genius", @"Genius에서 보기") attributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold] }];
+	lc.attributedTitle = [[NSAttributedString alloc] initWithString:MTL(@"View on Genius") attributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold] }];
 	lc.baseForegroundColor = UIColor.systemGreenColor;
 	lc.contentInsets = NSDirectionalEdgeInsetsMake(8, 8, 8, 0);
 	UIButton *link = [UIButton buttonWithConfiguration:lc primaryAction:nil];
@@ -724,7 +722,7 @@ static UILabel *MTLabel(NSString *text, UIFont *font, UIColor *color) {
 		[_stack addArrangedSubview:body];
 	}
 	[self.view setNeedsLayout];
-	_source.text = gDeepLError ?: translated ? MTL(@"Genius, translated by DeepL", @"Genius, 번역 DeepL") : @"Genius";
+	_source.text = gDeepLError ?: translated ? MTL(@"Genius, translated by DeepL") : @"Genius";
 }
 
 - (void)translate {
@@ -987,7 +985,7 @@ static UIButton *MTMakeButton(void) {
 	UIImageSymbolConfiguration *sc = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightSemibold];
 	[b setImage:[UIImage systemImageNamed:@"quote.bubble" withConfiguration:sc] forState:UIControlStateNormal];
 	b.tintColor = UIColor.whiteColor;
-	b.accessibilityLabel = MTL(@"Lyrics meanings", @"가사 해설");
+	b.accessibilityLabel = MTL(@"Lyrics meanings");
 	UIVisualEffectView *blur = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemThinMaterialDark]];
 	blur.userInteractionEnabled = NO;
 	blur.frame = CGRectMake(0, 0, 40, 40);
@@ -1053,7 +1051,7 @@ static void MTAddSettingsButton(UIViewController *vc) {
 	for (UIBarButtonItem *i in ni.rightBarButtonItems)
 		if (i.action == @selector(open:)) return;
 	UIBarButtonItem *b = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"quote.bubble"] style:UIBarButtonItemStylePlain target:MTSettingsTarget.class action:@selector(open:)];
-	b.accessibilityLabel = MTL(@"Lyrics meanings settings", @"가사 해설 설정");
+	b.accessibilityLabel = MTL(@"Lyrics meanings settings");
 	ni.rightBarButtonItems = [ni.rightBarButtonItems ?: @[] arrayByAddingObject:b];
 	BOOL barShown = vc.navigationController && !vc.navigationController.navigationBarHidden;
 	MTLog(@"settings button in %s, nav bar %@", class_getName(object_getClass(vc)), barShown ? @"shown" : @"HIDDEN");
@@ -1061,7 +1059,7 @@ static void MTAddSettingsButton(UIViewController *vc) {
 	UITableView *table = MTFindTable(vc.viewIfLoaded);
 	if (!table || table.tableHeaderView) return;
 	UIButtonConfiguration *c = [UIButtonConfiguration tintedButtonConfiguration];
-	c.title = MTL(@"Lyrics Meanings Settings", @"가사 해설 설정");
+	c.title = MTL(@"Lyrics Meanings Settings");
 	c.image = [UIImage systemImageNamed:@"quote.bubble"];
 	c.imagePadding = 8;
 	UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, table.bounds.size.width, 76)];

@@ -22,9 +22,10 @@ static void LDLog(NSString *fmt, ...) {
 	os_log(OS_LOG_DEFAULT, "[TidalLoudness] %{public}@", line);
 }
 
-static NSString *LDL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static NSString *LDL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 
 static id LDAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
@@ -139,13 +140,12 @@ static void LDProcess(void *ctx, float **p, unsigned stride, size_t frames, BOOL
 
 static NSString *LDStatus(void) {
 	if (CFAbsoluteTimeGetCurrent() - atomic_load(&gNowAt) > 2)
-		return LDL(@"This song isn't playing through Perigee's audio (paused, downloaded song, or no Secondary Login), so it's only turned down.",
-		           @"지금 곡은 Perigee 오디오를 안 거쳐요(일시정지, 저장한 곡, 보조 로그인 없음). 이런 곡은 볼륨을 줄이기만 해요.");
+		return LDL(@"This song isn't playing through Perigee's audio (paused, downloaded song, or no Secondary Login), so it's only turned down.");
 	float squeeze = 20 * log10f(atomic_exchange(&gSqueeze, 1)), bass = atomic_load(&gNowBass), treble = atomic_load(&gNowTreble);
-	NSMutableString *s = [NSMutableString stringWithFormat:LDL(@"This song %+.1f dB", @"이 곡 %+.1f dB"), 20 * log10f(atomic_load(&gNowGain))];
-	if (squeeze < -0.1f) [s appendFormat:LDL(@", limiter up to %.1f dB", @", 리미터 최대 %.1f dB"), squeeze];
+	NSMutableString *s = [NSMutableString stringWithFormat:LDL(@"This song %+.1f dB"), 20 * log10f(atomic_load(&gNowGain))];
+	if (squeeze < -0.1f) [s appendFormat:LDL(@", limiter up to %.1f dB"), squeeze];
 	if (bass > 0.05f || treble > 0.05f)
-		[s appendFormat:LDL(@", EQ bass %+.1f, treble %+.1f, lift %+.1f dB", @", EQ 저음 %+.1f, 고음 %+.1f, 전체 %+.1f dB"), bass, treble, 20 * log10f(atomic_load(&gNowLift))];
+		[s appendFormat:LDL(@", EQ bass %+.1f, treble %+.1f, lift %+.1f dB"), bass, treble, 20 * log10f(atomic_load(&gNowLift))];
 	return s;
 }
 
@@ -180,26 +180,22 @@ static void LDSwap(Class c, SEL sel, IMP imp, void *orig) {
 @implementation LDSettings
 + (NSArray *)ttSections {
 	return @[
-		@{ @"header": LDL(@"Now playing", @"지금 곡"),
-		   @"items": @[ @{ @"type": @"switch", @"key": kCompare, @"default": @NO, @"title": LDL(@"Play original", @"원음으로 듣기"), @"detail": LDStatus(),
+		@{ @"header": LDL(@"Now playing"),
+		   @"items": @[ @{ @"type": @"switch", @"key": kCompare, @"default": @NO, @"title": LDL(@"Play original"), @"detail": LDStatus(),
 		                   @"set": ^(id v) { atomic_store(&gCompare, [v boolValue]); } } ],
-		   @"footer": LDL(@"Turns this tweak off for the song that's playing, right away, so you can hear the difference. Off again when TIDAL restarts.",
-		                  @"지금 곡에서 바로 맞춤을 끄고 원래 소리로 들려줘요. 껐다 켜며 차이를 비교해 보세요. TIDAL을 다시 열면 꺼져요.") },
+		   @"footer": LDL(@"Turns this tweak off for the song that's playing, right away, so you can hear the difference. Off again when TIDAL restarts.") },
 		@{ @"items": @[
-			   @{ @"type": @"switch", @"key": kBoost, @"default": @YES, @"title": LDL(@"Raise quiet songs", @"조용한 곡 키우기"),
-			      @"detail": LDL(@"Plays the DRM-free stream from Secondary Login", @"보조 로그인으로 DRM 없는 스트림 재생") },
-			   @{ @"type": @"switch", @"key": kEQ, @"default": @YES, @"title": LDL(@"Volume-aware EQ", @"볼륨 맞춤 EQ"), @"indent": @YES,
-			      @"detail": LDL(@"Keeps bass and treble at low phone volume", @"폰 볼륨을 줄여도 저음과 고음 유지"), @"visible": ^BOOL { return LDBoostOn(); },
+			   @{ @"type": @"switch", @"key": kBoost, @"default": @YES, @"title": LDL(@"Raise quiet songs"),
+			      @"detail": LDL(@"Plays the DRM-free stream from Secondary Login") },
+			   @{ @"type": @"switch", @"key": kEQ, @"default": @YES, @"title": LDL(@"Volume-aware EQ"), @"indent": @YES,
+			      @"detail": LDL(@"Keeps bass and treble at low phone volume"), @"visible": ^BOOL { return LDBoostOn(); },
 			      @"set": ^(id v) { atomic_store(&gEQ, [v boolValue]); } },
-			   @{ @"type": @"number", @"key": kOffset, @"default": @0, @"title": LDL(@"Level", @"기준 음량"),
-			      @"format": ^NSString *(double v) { return v ? [NSString stringWithFormat:@"%@%g dB", v > 0 ? @"+" : @"−", fabs(v)] : LDL(@"TIDAL default", @"TIDAL 기본"); } },
+			   @{ @"type": @"number", @"key": kOffset, @"default": @0, @"title": LDL(@"Level"),
+			      @"format": ^NSString *(double v) { return v ? [NSString stringWithFormat:@"%@%g dB", v > 0 ? @"+" : @"−", fabs(v)] : LDL(@"TIDAL default"); } },
 		   ],
 		   @"footer": LDL(@"Each song gets one fixed volume, from the next song on; nothing changes inside a song. "
 		                  @"Raising quiet songs needs Secondary Login (Advanced), and a limiter catches only the moments that would clip; without it, loud songs are only turned down. "
-		                  @"Volume-aware EQ adds back the bass and treble you hear less at low phone volume.",
-		                  @"다음 곡부터 곡마다 볼륨 하나를 정해 같은 크기로 맞춰요. 곡 안에서는 볼륨을 건드리지 않아요. "
-		                  @"조용한 곡 키우기는 보조 로그인(고급)이 필요하고, 키우다 넘치는 순간만 리미터가 눌러줘요. 로그인이 없으면 큰 곡을 줄이기만 해요. "
-		                  @"볼륨 맞춤 EQ는 폰 볼륨을 낮췄을 때 덜 들리는 저음과 고음을 채워줘요.") },
+		                  @"Volume-aware EQ adds back the bass and treble you hear less at low phone volume.") },
 	];
 }
 @end

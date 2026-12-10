@@ -49,3 +49,6 @@ Needs [Theos](https://theos.dev), [cyan](https://github.com/asdfzxcvbn/pyzule-rw
 
 Writes `Perigee_TIDAL_<TIDAL version>_<version>.ipa` with every tweak in the right load order, and a `.deb` of the same name for rootless jailbreaks (no SideloadFix; files are prefixed `A_`, `B_`, ... to keep the load order). The version comes from `git describe --tags`. Haptics can't set `MusicHapticsSupported` from a deb, so it stays silent there.
 
+## Translations
+
+Copy `lang/en.strings` to `lang/<code>.strings`, translate the right side, open a PR. Keep `%@`, `%d` in order.

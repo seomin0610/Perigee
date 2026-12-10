@@ -471,12 +471,12 @@ static NSMutableArray<RLSyl *> *RLSpicySyls(NSArray *syls, BOOL romanize) {
 static NSAttributedString *RLSpicyCredit(NSDictionary *body) {
 	NSString *source = RLAs(body[@"source"], NSString.class);
 	NSString *provider = @{ @"spicy_lyrics": @"Spicy Lyrics", @"apple_music": @"Apple Music", @"spotify": @"Spotify" }[source ?: @""] ?: source;
-	NSString *head = [source isEqualToString:@"spicy_lyrics"] ? RLL(@"Lyrics provided by Spicy Lyrics", @"가사 제공: Spicy Lyrics")
-		: provider.length ? [NSString stringWithFormat:RLL(@"Lyrics provided by %@ via Spicy Lyrics", @"가사 제공: %@ (Spicy Lyrics 경유)"), provider]
-		: RLL(@"Lyrics via Spicy Lyrics, source unknown", @"가사 출처 알 수 없음 (Spicy Lyrics 경유)");
+	NSString *head = [source isEqualToString:@"spicy_lyrics"] ? RLL(@"Lyrics provided by Spicy Lyrics")
+		: provider.length ? [NSString stringWithFormat:RLL(@"Lyrics provided by %@ via Spicy Lyrics"), provider]
+		: RLL(@"Lyrics via Spicy Lyrics, source unknown");
 	NSMutableAttributedString *out = [[NSMutableAttributedString alloc] initWithString:head];
 	if (![source isEqualToString:@"spicy_lyrics"]) return out;
-	NSArray *who = @[ @[ @"Uploader", RLL(@", uploaded by ", @", 업로드 ") ], @[ @"Maker", RLL(@", made by ", @", 제작 ") ] ];
+	NSArray *who = @[ @[ @"Uploader", RLL(@", uploaded by ") ], @[ @"Maker", RLL(@", made by ") ] ];
 	for (NSArray *w in who) {
 		NSDictionary *c = RLAs(RLDig(body, @[ @"UploadAttribution", w[0] ]), NSDictionary.class);
 		NSString *name = RLAs(c[@"username"], NSString.class);

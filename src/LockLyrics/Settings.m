@@ -1,10 +1,6 @@
 #import "LL.h"
 #import <objc/runtime.h>
 
-static NSString *LLL(NSString *en, NSString *ko) {
-	return [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"] ? ko : en;
-}
-
 @interface LLSettings : UITableViewController
 @end
 
@@ -12,7 +8,7 @@ static NSString *LLL(NSString *en, NSString *ko) {
 
 - (instancetype)init {
 	if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
-		self.title = LLL(@"Lock Screen", @"잠금화면");
+		self.title = LLL(@"Lock Screen");
 		self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
 	}
 	return self;
@@ -30,30 +26,28 @@ static NSString *LLL(NSString *en, NSString *ko) {
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return [self keysIn:s].count; }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-	if (s == 0) return LLL(@"The line being sung shows in place of the artist on the lock screen and in Control Center. Lyrics come from Perigee Lyrics. Full-Screen Lyrics draws them over the whole lock screen instead. Moving Background slowly animates the blurred cover and uses more battery.",
-	                       @"부르는 중인 가사 줄이 잠금화면과 제어센터의 아티스트 자리에 떠요. 가사는 Perigee 가사에서 받아요. 전체화면 가사를 켜면 아티스트 자리 대신 잠금화면 전체에 그려요. 움직이는 배경을 켜면 블러 배경이 천천히 움직이고 배터리를 더 써요.");
-	if (s == 1) return LLArtAvailable() ? LLL(@"The album's moving cover plays on the lock screen. TIDAL's own video cover first, then Apple Music's motion cover.",
-	                                          @"앨범의 움직이는 커버가 잠금화면에 재생돼요. TIDAL 영상 커버를 먼저, 없으면 Apple Music 모션 커버를 써요.")
-	                                    : LLL(@"Needs iOS 26 or later.", @"iOS 26 이상이 필요해요.");
-	return LLL(@"Downloaded cover videos. iOS also clears them when storage runs low.", @"받아 둔 커버 영상이에요. 저장 공간이 부족하면 iOS가 알아서 지우기도 해요.");
+	if (s == 0) return LLL(@"The line being sung shows in place of the artist on the lock screen and in Control Center. Lyrics come from Perigee Lyrics. Full-Screen Lyrics draws them over the whole lock screen instead. Moving Background slowly animates the blurred cover and uses more battery.");
+	if (s == 1) return LLArtAvailable() ? LLL(@"The album's moving cover plays on the lock screen. TIDAL's own video cover first, then Apple Music's motion cover.")
+	                                    : LLL(@"Needs iOS 26 or later.");
+	return LLL(@"Downloaded cover videos. iOS also clears them when storage runs low.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
 	NSString *key = [self keysIn:ip.section][ip.row];
 	UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
 	if ([key isEqualToString:@"cache"]) {
-		cell.textLabel.text = LLL(@"Clear Cover Cache", @"커버 캐시 지우기");
+		cell.textLabel.text = LLL(@"Clear Cover Cache");
 		cell.textLabel.textColor = UIColor.systemRedColor;
 		cell.detailTextLabel.text = [NSByteCountFormatter stringFromByteCount:(long long)LLArtCacheBytes() countStyle:NSByteCountFormatterCountStyleFile];
 		return cell;
 	}
 	NSDictionary *names = @{
-		@"lyrics": LLL(@"Lock Screen Lyrics", @"잠금화면 가사"),
-		@"full": LLL(@"Full-Screen Lyrics", @"전체화면 가사"),
-		@"moving": LLL(@"Moving Background", @"움직이는 배경"),
-		@"art": LLL(@"Animated Artwork", @"애니메이션 아트워크"),
-		@"artTidal": LLL(@"TIDAL Video Covers", @"TIDAL 영상 커버"),
-		@"artApple": LLL(@"Apple Music Motion Covers", @"Apple Music 모션 커버"),
+		@"lyrics": LLL(@"Lock Screen Lyrics"),
+		@"full": LLL(@"Full-Screen Lyrics"),
+		@"moving": LLL(@"Moving Background"),
+		@"art": LLL(@"Animated Artwork"),
+		@"artTidal": LLL(@"TIDAL Video Covers"),
+		@"artApple": LLL(@"Apple Music Motion Covers"),
 	};
 	cell.textLabel.text = names[key];
 	cell.selectionStyle = UITableViewCellSelectionStyleNone;
@@ -94,36 +88,34 @@ static NSString *LLL(NSString *en, NSString *ko) {
 	BOOL (^artShown)(void) = ^BOOL { return LLOn(@"art") && LLArtAvailable(); };
 	return @[
 		@{ @"items": @[
-			   @{ @"type": @"switch", @"key": @"ll.lyrics", @"default": @YES, @"title": LLL(@"Lock Screen Lyrics", @"잠금화면 가사"),
+			   @{ @"type": @"switch", @"key": @"ll.lyrics", @"default": @YES, @"title": LLL(@"Lock Screen Lyrics"),
 			      @"set": ^(id v) { LLSend(YES); } },
-			   @{ @"type": @"switch", @"key": @"ll.full", @"default": @NO, @"title": LLL(@"Full-Screen Lyrics", @"전체화면 가사"),
+			   @{ @"type": @"switch", @"key": @"ll.full", @"default": @NO, @"title": LLL(@"Full-Screen Lyrics"),
 			      @"indent": @YES, @"visible": ^BOOL { return LLOn(@"lyrics") && LLArtAvailable(); }, @"set": ^(id v) { LLSend(YES); } },
-			   @{ @"type": @"switch", @"key": @"ll.moving", @"default": @NO, @"title": LLL(@"Moving Background", @"움직이는 배경"), @"indent": @YES,
+			   @{ @"type": @"switch", @"key": @"ll.moving", @"default": @NO, @"title": LLL(@"Moving Background"), @"indent": @YES,
 			      @"visible": ^BOOL { return LLOn(@"lyrics") && LLOn(@"full") && LLArtAvailable(); }, @"set": ^(id v) {
 				      LLArtReset(NO);
 				      LLSend(YES);
 			      } },
 		   ],
-		   @"footer": LLL(@"The line being sung shows in place of the artist on the lock screen and in Control Center. Lyrics come from Perigee Lyrics. Full-Screen Lyrics draws them over the whole lock screen instead. Moving Background slowly animates the blurred cover and uses more battery.",
-		                  @"부르는 중인 가사 줄이 잠금화면과 제어센터의 아티스트 자리에 떠요. 가사는 Perigee 가사에서 받아요. 전체화면 가사를 켜면 아티스트 자리 대신 잠금화면 전체에 그려요. 움직이는 배경을 켜면 블러 배경이 천천히 움직이고 배터리를 더 써요.") },
+		   @"footer": LLL(@"The line being sung shows in place of the artist on the lock screen and in Control Center. Lyrics come from Perigee Lyrics. Full-Screen Lyrics draws them over the whole lock screen instead. Moving Background slowly animates the blurred cover and uses more battery.") },
 		@{ @"items": @[
-			   @{ @"type": @"switch", @"key": @"ll.art", @"default": @YES, @"title": LLL(@"Animated Artwork", @"애니메이션 아트워크"), @"set": art,
+			   @{ @"type": @"switch", @"key": @"ll.art", @"default": @YES, @"title": LLL(@"Animated Artwork"), @"set": art,
 			      @"enabled": ^BOOL { return LLArtAvailable(); } },
-			   @{ @"type": @"switch", @"key": @"ll.artTidal", @"default": @YES, @"title": LLL(@"TIDAL Video Covers", @"TIDAL 영상 커버"), @"set": art,
+			   @{ @"type": @"switch", @"key": @"ll.artTidal", @"default": @YES, @"title": LLL(@"TIDAL Video Covers"), @"set": art,
 			      @"indent": @YES, @"visible": artShown },
-			   @{ @"type": @"switch", @"key": @"ll.artApple", @"default": @YES, @"title": LLL(@"Apple Music Motion Covers", @"Apple Music 모션 커버"), @"set": art,
+			   @{ @"type": @"switch", @"key": @"ll.artApple", @"default": @YES, @"title": LLL(@"Apple Music Motion Covers"), @"set": art,
 			      @"indent": @YES, @"visible": artShown },
 		   ],
-		   @"footer": LLArtAvailable() ? LLL(@"The album's moving cover plays on the lock screen. TIDAL's own video cover first, then Apple Music's motion cover.",
-		                                     @"앨범의 움직이는 커버가 잠금화면에 재생돼요. TIDAL 영상 커버를 먼저, 없으면 Apple Music 모션 커버를 써요.")
-		                               : LLL(@"Needs iOS 26 or later.", @"iOS 26 이상이 필요해요.") },
-		@{ @"items": @[ @{ @"type": @"action", @"destructive": @YES, @"title": LLL(@"Clear Cover Cache", @"커버 캐시 지우기"),
+		   @"footer": LLArtAvailable() ? LLL(@"The album's moving cover plays on the lock screen. TIDAL's own video cover first, then Apple Music's motion cover.")
+		                               : LLL(@"Needs iOS 26 or later.") },
+		@{ @"items": @[ @{ @"type": @"action", @"destructive": @YES, @"title": LLL(@"Clear Cover Cache"),
 		                   @"value": ^NSString * { return [NSByteCountFormatter stringFromByteCount:(long long)LLArtCacheBytes() countStyle:NSByteCountFormatterCountStyleFile]; },
 		                   @"set": ^{
 			                   LLArtReset(YES);
 			                   LLSend(YES);
 		                   } } ],
-		   @"footer": LLL(@"Downloaded cover videos. iOS also clears them when storage runs low.", @"받아 둔 커버 영상이에요. 저장 공간이 부족하면 iOS가 알아서 지우기도 해요.") },
+		   @"footer": LLL(@"Downloaded cover videos. iOS also clears them when storage runs low.") },
 	];
 }
 @end
@@ -158,7 +150,7 @@ static void LLAddSettingsButton(UIViewController *vc) {
 	for (UIBarButtonItem *i in ni.rightBarButtonItems) has |= i.action == @selector(llOpen:);
 	if (!has) {
 		UIBarButtonItem *b = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"lock.iphone"] style:UIBarButtonItemStylePlain target:LLSettingsTarget.class action:@selector(llOpen:)];
-		b.accessibilityLabel = LLL(@"Lock screen settings", @"잠금화면 설정");
+		b.accessibilityLabel = LLL(@"Lock screen settings");
 		ni.rightBarButtonItems = [ni.rightBarButtonItems ?: @[] arrayByAddingObject:b];
 	}
 	if (vc.navigationController && !vc.navigationController.navigationBarHidden) return;
@@ -170,7 +162,7 @@ static void LLAddSettingsButton(UIViewController *vc) {
 		UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, rowH + old.bounds.size.height)];
 		header.accessibilityIdentifier = @"ll.settings";
 		UIButtonConfiguration *c = [UIButtonConfiguration tintedButtonConfiguration];
-		c.title = LLL(@"Lock Screen", @"잠금화면 설정");
+		c.title = LLL(@"Lock Screen");
 		c.image = [UIImage systemImageNamed:@"lock.iphone"];
 		c.imagePadding = 8;
 		UIButton *hb = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { LLOpenSettings(gSettingsScene); }]];

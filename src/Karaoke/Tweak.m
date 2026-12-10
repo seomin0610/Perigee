@@ -26,9 +26,10 @@ void KRLog(NSString *fmt, ...) {
 	os_log(OS_LOG_DEFAULT, "[TidalKaraoke] %{public}@", line);
 }
 
-NSString *KRL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+NSString *KRL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 
 BOOL KROn(void) {
@@ -320,12 +321,12 @@ static BOOL KRWantsV1(void) { return YES; }
 
 static NSString *KRStatus(void) {
 	NSString *(*user)(void) = dlsym(RTLD_DEFAULT, "TTV1User");
-	if (!user || !user()) return KRL(@"Needs Secondary Login (Advanced)", @"보조 로그인(고급)이 필요해요");
+	if (!user || !user()) return KRL(@"Needs Secondary Login (Advanced)");
 	switch (atomic_load(&gUsing)) {
-		case 1: return KRL(@"Now: Apple voice isolation", @"지금: Apple 목소리 분리");
-		case 2: return KRL(@"Now: center cancel", @"지금: 센터 제거");
+		case 1: return KRL(@"Now: Apple voice isolation");
+		case 2: return KRL(@"Now: center cancel");
 	}
-	return KRL(@"Starts when a song plays", @"곡을 틀면 시작해요");
+	return KRL(@"Starts when a song plays");
 }
 
 @interface KRSettings : NSObject
@@ -334,30 +335,28 @@ static NSString *KRStatus(void) {
 + (NSArray *)ttSections {
 	return @[
 		@{ @"items": @[
-			   @{ @"type": @"switch", @"key": kOn, @"default": @YES, @"title": KRL(@"Turn vocals down", @"보컬 줄이기"), @"detail": KRStatus(),
+			   @{ @"type": @"switch", @"key": kOn, @"default": @YES, @"title": KRL(@"Turn vocals down"), @"detail": KRStatus(),
 			      @"set": ^(id v) {
 				      atomic_store(&gOn, v ? [v boolValue] : true);
 				      KRScoreSet([NSUserDefaults.standardUserDefaults boolForKey:kScore]);
 			      } },
-			   @{ @"type": @"slider", @"key": kLevel, @"default": @100, @"title": KRL(@"Amount", @"줄이는 양"), @"indent": @YES, @"visible": ^BOOL { return KROn(); },
+			   @{ @"type": @"slider", @"key": kLevel, @"default": @100, @"title": KRL(@"Amount"), @"indent": @YES, @"visible": ^BOOL { return KROn(); },
 			      @"min": @0, @"max": @100, @"step": @1, @"icons": @[ @"music.mic", @"mic.slash" ], @"format": ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v]; },
 			      @"set": ^(id v) { atomic_store(&gLevel, KRLevel(v)); } },
-			   @{ @"type": @"switch", @"key": kScore, @"default": @NO, @"title": KRL(@"Scoring", @"채점"), @"indent": @YES, @"visible": ^BOOL { return KROn(); },
+			   @{ @"type": @"switch", @"key": kScore, @"default": @NO, @"title": KRL(@"Scoring"), @"indent": @YES, @"visible": ^BOOL { return KROn(); },
 			      @"detail": KRScoreStatus(), @"set": ^(id v) { KRScoreSet([v boolValue]); } },
-			   @{ @"type": @"switch", @"key": @"kr.bar", @"default": @YES, @"title": KRL(@"Pitch bar", @"음정 바"), @"indent": @YES,
-			      @"detail": KRL(@"The singer's notes and your voice at the top of the screen", @"화면 위에 원곡 음과 내 목소리를 보여줘요"),
+			   @{ @"type": @"switch", @"key": @"kr.bar", @"default": @YES, @"title": KRL(@"Pitch bar"), @"indent": @YES,
+			      @"detail": KRL(@"The singer's notes and your voice at the top of the screen"),
 			      @"visible": ^BOOL { return KROn() && [NSUserDefaults.standardUserDefaults boolForKey:kScore]; } },
-			   @{ @"type": @"stepper", @"key": kKey, @"default": @0, @"title": KRL(@"Key", @"키"), @"min": @-6, @"max": @6, @"step": @1,
-			      @"format": ^NSString *(double k) { return k ? [NSString stringWithFormat:@"%@%.0f", k > 0 ? @"+" : @"−", fabs(k)] : KRL(@"Original key", @"원키"); },
+			   @{ @"type": @"stepper", @"key": kKey, @"default": @0, @"title": KRL(@"Key"), @"min": @-6, @"max": @6, @"step": @1,
+			      @"format": ^NSString *(double k) { return k ? [NSString stringWithFormat:@"%@%.0f", k > 0 ? @"+" : @"−", fabs(k)] : KRL(@"Original key"); },
 			      @"set": ^(id v) { atomic_store(&gKey, [v intValue]); } },
-			   @{ @"type": @"choice", @"key": kEngine, @"default": @0, @"title": KRL(@"Method", @"방식"),
-			      @"options": @[ @[ @0, KRL(@"Apple voice isolation", @"Apple 목소리 분리"), KRL(@"Center cancel if it doesn't work", @"안 되면 센터 제거") ],
-			                     @[ @1, KRL(@"Center cancel", @"센터 제거"), KRL(@"Classic karaoke: drops what's in the middle", @"가운데 소리를 빼는 옛 노래방 방식") ] ] },
+			   @{ @"type": @"choice", @"key": kEngine, @"default": @0, @"title": KRL(@"Method"),
+			      @"options": @[ @[ @0, KRL(@"Apple voice isolation"), KRL(@"Center cancel if it doesn't work") ],
+			                     @[ @1, KRL(@"Center cancel"), KRL(@"Classic karaoke: drops what's in the middle") ] ] },
 		   ],
 		   @"footer": KRL(@"Needs Secondary Login (Advanced). On/off, amount and key change right away, the method from the next song. "
-		                  @"Scoring listens through the microphone while a song plays and shows your score when it ends.",
-		                  @"보조 로그인(고급)이 필요해요. 켜고 끄기와 양, 키는 바로, 방식은 다음 곡부터 바뀌어요. "
-		                  @"채점은 곡이 나오는 동안 마이크로 듣고, 곡이 끝나면 점수를 보여줘요.") },
+		                  @"Scoring listens through the microphone while a song plays and shows your score when it ends.") },
 	];
 }
 @end

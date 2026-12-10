@@ -203,20 +203,19 @@ static NSArray *hook_protocolClasses(NSURLSessionConfiguration *self, SEL _cmd) 
 + (NSArray *)ttSections {
 	void (^again)(id) = ^(id v) { KSCacheClear(); };
 	return @[
-		@{ @"header": KSL(@"Where to look", @"찾는 곳"),
+		@{ @"header": KSL(@"Where to look"),
 		   @"items": @[
 			   @{ @"type": @"switch", @"key": @"ks.itunes", @"default": @YES, @"title": @"Apple Music", @"set": again,
-			      @"detail": KSL(@"US and Korean store titles of the same track", @"같은 곡의 미국과 한국 스토어 제목 대조") },
+			      @"detail": KSL(@"US and Korean store titles of the same track") },
 			   @{ @"type": @"switch", @"key": @"ks.musicbrainz", @"default": @YES, @"title": @"MusicBrainz", @"set": again,
-			      @"detail": KSL(@"ISRC: exactly the same recording", @"ISRC로 같은 녹음을 정확히 집어냄") },
-			   @{ @"type": @"switch", @"key": @"ks.komca", @"default": @YES, @"title": KSL(@"KOMCA", @"한국음악저작권협회"), @"set": again,
-			      @"detail": KSL(@"English titles filed with the work, when the others missed", @"앞의 둘이 놓쳤을 때, 저작물에 등록된 영문 제목") },
+			      @"detail": KSL(@"ISRC: exactly the same recording") },
+			   @{ @"type": @"switch", @"key": @"ks.komca", @"default": @YES, @"title": KSL(@"KOMCA"), @"set": again,
+			      @"detail": KSL(@"English titles filed with the work, when the others missed") },
 		   ],
-		   @"footer": KSL(@"Turn all three off and nothing gets added.", @"셋 다 끄면 아무것도 안 넣어요.") },
-		@{ @"items": @[ @{ @"type": @"number", @"key": @"ks.maxResults", @"default": @8, @"title": KSL(@"Songs added", @"넣는 곡 수"), @"set": again,
+		   @"footer": KSL(@"Turn all three off and nothing gets added.") },
+		@{ @"items": @[ @{ @"type": @"number", @"key": @"ks.maxResults", @"default": @8, @"title": KSL(@"Songs added"), @"set": again,
 		                   @"format": ^NSString *(double v) { return [NSString stringWithFormat:@"%g", v]; } } ],
-		   @"footer": KSL(@"Songs found by their Korean name go on top of Tracks, the first three also on top of Top results, marked with the Korean title.\n\nIf you don't search in Korean, there's no need to use this.",
-		                  @"한글 이름으로 찾은 곡을 Tracks 맨 위에, 앞 3곡은 Top results 위에도 넣어요. 한글 제목을 붙여 표시해요.\n\n한국인이 아니라면 굳이 사용할 필요 없어요.") },
+		   @"footer": KSL(@"Songs found by their Korean name go on top of Tracks, the first three also on top of Top results, marked with the Korean title.\n\nIf you don't search in Korean, there's no need to use this.") },
 	];
 }
 @end

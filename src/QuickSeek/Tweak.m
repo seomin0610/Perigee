@@ -638,22 +638,21 @@ static void hook_i4(AVPlayerItem *self, SEL _cmd, CMTime t, CMTime before, CMTim
 
 #pragma mark - Settings
 
-static NSString *QSL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static NSString *QSL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 
 @interface QSSettings : NSObject
 @end
 @implementation QSSettings
 + (NSArray *)ttSections {
-	return @[ @{ @"items": @[ @{ @"type": @"stepper", @"key": kTrimKey, @"default": @0, @"title": QSL(@"Handoff timing", @"이어 붙이는 시점"), @"min": @-30, @"max": @30, @"step": @5,
-	                              @"format": ^NSString *(double ms) { return ms ? [NSString stringWithFormat:@"%@%.0f ms", ms > 0 ? @"+" : @"−", fabs(ms)] : QSL(@"None", @"없음"); },
+	return @[ @{ @"items": @[ @{ @"type": @"stepper", @"key": kTrimKey, @"default": @0, @"title": QSL(@"Handoff timing"), @"min": @-30, @"max": @30, @"step": @5,
+	                              @"format": ^NSString *(double ms) { return ms ? [NSString stringWithFormat:@"%@%.0f ms", ms > 0 ? @"+" : @"−", fabs(ms)] : QSL(@"None"); },
 	                              @"set": ^(id v) { gTrim = [v integerValue] / 1000.0; } } ],
 	             @"footer": QSL(@"A song start, a lyric tap or a seek plays from Perigee first and hands over to TIDAL about a second later. "
-	                            @"If you hear a tiny skip there, try other values. If the skip is easy to hear, we recommend turning this feature off.",
-	                            @"곡 시작, 가사 탭, 넘기기는 Perigee가 먼저 틀고 1초쯤 뒤에 TIDAL로 넘겨요. "
-	                            @"그때 살짝 끊기면 다른 값을 골라 보고, 끊기는 게 너무 잘 느껴지면 이 기능을 끄는 걸 추천해요.") } ];
+	                            @"If you hear a tiny skip there, try other values. If the skip is easy to hear, we recommend turning this feature off.") } ];
 }
 @end
 

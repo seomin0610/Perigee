@@ -1,4 +1,5 @@
 #import <Foundation/Foundation.h>
+#import <dlfcn.h>
 
 #define kKSHandled @"ks.handled"
 
@@ -8,9 +9,10 @@ void KSCacheClear(void);
 #define KSDefaults NSUserDefaults.standardUserDefaults
 static inline BOOL KSBool(NSString *k, BOOL d) { id v = [KSDefaults objectForKey:[@"ks." stringByAppendingString:k]]; return v ? [v boolValue] : d; }
 static inline NSInteger KSNum(NSString *k, NSInteger d) { id v = [KSDefaults objectForKey:[@"ks." stringByAppendingString:k]]; return v ? [v integerValue] : d; }
-static inline NSString *KSL(NSString *en, NSString *ko) {
-	NSInteger lang = [KSDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static inline NSString *KSL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 
 static inline NSString *KSStr(id v) { return [v isKindOfClass:NSString.class] ? v : nil; }

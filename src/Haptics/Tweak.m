@@ -53,9 +53,10 @@ static BOOL HTSendISRC(void) {
 	return HTOn() && (HTApple() || (HTHandoff() && UIApplication.sharedApplication.applicationState != UIApplicationStateActive));
 }
 
-NSString *HTL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+NSString *HTL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 
 static id HTManager(void) {
@@ -621,40 +622,40 @@ static void HTSetOn(BOOL on) {
 }
 
 static NSString *HTAppleStatus(void) {
-	if (!kISRCKey) return HTL(@"Needs iOS 18", @"iOS 18 이상 필요");
+	if (!kISRCKey) return HTL(@"Needs iOS 18");
 	if (!HTOn()) return nil;
-	if (!gInfo) return HTL(@"Nothing playing", @"재생 중인 곡 없음");
-	if (!gInfo[kISRCKey]) return HTL(@"This song: not identified (no ISRC)", @"이 곡: 식별 못 함 (ISRC 없음)");
-	if (!gAvailable) return HTL(@"This song: checking…", @"이 곡: 확인 중…");
-	return gAvailable.boolValue ? HTL(@"This song: haptics available", @"이 곡: 햅틱 있음")
-	                            : HTL(@"This song: Apple has no haptics for it", @"이 곡: Apple 햅틱 없음");
+	if (!gInfo) return HTL(@"Nothing playing");
+	if (!gInfo[kISRCKey]) return HTL(@"This song: not identified (no ISRC)");
+	if (!gAvailable) return HTL(@"This song: checking…");
+	return gAvailable.boolValue ? HTL(@"This song: haptics available")
+	                            : HTL(@"This song: Apple has no haptics for it");
 }
 
 static NSString *HTOwnStatus(void) {
 	NSString *(*user)(void) = dlsym(RTLD_DEFAULT, "TTV1User");
-	if (!CHHapticEngine.capabilitiesForHardware.supportsHaptics) return HTL(@"This iPhone can't play haptics.", @"이 iPhone은 햅틱을 지원하지 않아요.");
-	if (!user || !user()) return HTL(@"Needs the secondary login to get the song's audio.", @"곡 오디오를 받으려면 보조 로그인이 필요해요.");
+	if (!CHHapticEngine.capabilitiesForHardware.supportsHaptics) return HTL(@"This iPhone can't play haptics.");
+	if (!user || !user()) return HTL(@"Needs the secondary login to get the song's audio.");
 	if (!HTOn()) return nil;
 	NSString *track = HTMatch(gInfo)[2];
-	NSString *now = !gInfo ? HTL(@"Nothing playing", @"재생 중인 곡 없음")
-	                : ![track length] ? HTL(@"This song: not identified", @"이 곡: 식별 못 함")
-	                : ![track isEqualToString:gTrack] ? HTL(@"This song: analysed when it plays", @"이 곡: 재생하면 분석해요")
-	                : gLoad == HTLoading ? HTL(@"This song: analysing…", @"이 곡: 분석 중…")
-	                : gLoad == HTFailed ? HTL(@"This song: couldn't get its audio", @"이 곡: 오디오를 못 받았어요")
-	                : [NSString stringWithFormat:HTL(@"This song: %lu taps", @"이 곡: 탭 %lu개"), (unsigned long)(gTaps.length / sizeof(HTTap))];
-	if (!HTHandoff()) return [now stringByAppendingString:HTL(@"\nPlays while TIDAL is on screen.", @"\nTIDAL 화면이 켜져 있을 때만 울려요.")];
-	return [now stringByAppendingString:HTL(@"\nOff screen: Apple haptic tracks take over.", @"\n앱 밖에서는 Apple 햅틱 트랙으로 넘어가요.")];
+	NSString *now = !gInfo ? HTL(@"Nothing playing")
+	                : ![track length] ? HTL(@"This song: not identified")
+	                : ![track isEqualToString:gTrack] ? HTL(@"This song: analysed when it plays")
+	                : gLoad == HTLoading ? HTL(@"This song: analysing…")
+	                : gLoad == HTFailed ? HTL(@"This song: couldn't get its audio")
+	                : [NSString stringWithFormat:HTL(@"This song: %lu taps"), (unsigned long)(gTaps.length / sizeof(HTTap))];
+	if (!HTHandoff()) return [now stringByAppendingString:HTL(@"\nPlays while TIDAL is on screen.")];
+	return [now stringByAppendingString:HTL(@"\nOff screen: Apple haptic tracks take over.")];
 }
 
 static NSString *HTStatus(void) {
 	if (HTHasCore()) return HTApple() ? HTAppleStatus() : HTOwnStatus();
-	NSString *note = HTL(@"Song analysis needs TidalCore; using Apple haptic tracks.", @"곡 분석은 TidalCore가 필요해서 Apple 햅틱 트랙으로 동작해요.");
+	NSString *note = HTL(@"Song analysis needs TidalCore; using Apple haptic tracks.");
 	NSString *status = HTAppleStatus();
 	return status ? [NSString stringWithFormat:@"%@\n%@", status, note] : note;
 }
 
 static UIMenu *HTMenu(void) {
-	UIAction *toggle = [UIAction actionWithTitle:HTL(@"Music Haptics", @"음악 햅틱") image:nil identifier:nil handler:^(UIAction *a) { HTSetOn(!HTOn()); }];
+	UIAction *toggle = [UIAction actionWithTitle:HTL(@"Music Haptics") image:nil identifier:nil handler:^(UIAction *a) { HTSetOn(!HTOn()); }];
 	toggle.state = HTOn() ? UIMenuElementStateOn : UIMenuElementStateOff;
 	toggle.subtitle = HTStatus();
 	return [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:@[ toggle ]];
@@ -667,7 +668,7 @@ static void HTAddSettingsEntry(UIViewController *vc) {
 	UIDeferredMenuElement *fresh = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^done)(NSArray<UIMenuElement *> *)) { done(@[ HTMenu() ]); }];
 	UIBarButtonItem *b = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"iphone.radiowaves.left.and.right"] menu:[UIMenu menuWithChildren:@[ fresh ]]];
 	b.accessibilityIdentifier = @"ht.settings";
-	b.accessibilityLabel = HTL(@"Music Haptics", @"음악 햅틱");
+	b.accessibilityLabel = HTL(@"Music Haptics");
 	ni.rightBarButtonItems = [ni.rightBarButtonItems ?: @[] arrayByAddingObject:b];
 	if (vc.navigationController && !vc.navigationController.navigationBarHidden) return;
 
@@ -684,7 +685,7 @@ static void HTAddSettingsEntry(UIViewController *vc) {
 		UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, table.bounds.size.width, 60)];
 		header.accessibilityIdentifier = @"ht.settings";
 		UILabel *label = [UILabel new];
-		label.text = HTL(@"Music Haptics", @"음악 햅틱");
+		label.text = HTL(@"Music Haptics");
 		label.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
 		label.frame = CGRectMake(20, 10, header.bounds.size.width - 110, 40);
 		label.autoresizingMask = UIViewAutoresizingFlexibleWidth;
@@ -707,16 +708,16 @@ static void HTAddSettingsEntry(UIViewController *vc) {
 	NSString *(*user)(void) = dlsym(RTLD_DEFAULT, "TTV1User");
 	void (*login)(void) = dlsym(RTLD_DEFAULT, "TTV1Login");
 	return @[ @{ @"items": @[
-		@{ @"type": @"switch", @"key": kOnKey, @"default": @NO, @"title": HTL(@"Music Haptics", @"음악 햅틱"), @"set": ^(id v) { HTSetOn([v boolValue]); } },
-		@{ @"type": @"choice", @"key": kAppleKey, @"default": @NO, @"title": HTL(@"Source", @"방식"),
-		   @"options": @[ @[ @NO, HTL(@"Song Analysis", @"곡 분석") ], @[ @YES, HTL(@"Apple Haptic Tracks", @"Apple 햅틱 트랙") ] ], @"set": ^(id v) { HTApply(); } },
-		@{ @"type": @"choice", @"key": kFollowKey, @"default": @0, @"title": HTL(@"Follows", @"따라갈 소리"), @"visible": own,
-		   @"options": @[ @[ @0, HTL(@"Everything", @"전부") ], @[ @1, HTL(@"Beat", @"비트") ], @[ @2, HTL(@"Bass", @"베이스") ] ] },
-		@{ @"type": @"slider", @"key": kStrengthKey, @"default": @1, @"title": HTL(@"Strength", @"세기"), @"visible": own,
+		@{ @"type": @"switch", @"key": kOnKey, @"default": @NO, @"title": HTL(@"Music Haptics"), @"set": ^(id v) { HTSetOn([v boolValue]); } },
+		@{ @"type": @"choice", @"key": kAppleKey, @"default": @NO, @"title": HTL(@"Source"),
+		   @"options": @[ @[ @NO, HTL(@"Song Analysis") ], @[ @YES, HTL(@"Apple Haptic Tracks") ] ], @"set": ^(id v) { HTApply(); } },
+		@{ @"type": @"choice", @"key": kFollowKey, @"default": @0, @"title": HTL(@"Follows"), @"visible": own,
+		   @"options": @[ @[ @0, HTL(@"Everything") ], @[ @1, HTL(@"Beat") ], @[ @2, HTL(@"Bass") ] ] },
+		@{ @"type": @"slider", @"key": kStrengthKey, @"default": @1, @"title": HTL(@"Strength"), @"visible": own,
 		   @"min": @0, @"max": @2, @"step": @0.05, @"neutral": @1, @"icons": @[ @"iphone", @"iphone.radiowaves.left.and.right" ], @"format": ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v * 100]; } },
-		@{ @"type": @"switch", @"key": kHandoffKey, @"default": @YES, @"title": HTL(@"Apple Haptics Off Screen", @"앱 밖에서 Apple 햅틱"), @"visible": own, @"set": ^(id v) { HTApply(); } },
-		@{ @"type": @"action", @"title": HTL(@"Vibrations Preview", @"진동 미리보기"), @"visible": own, @"set": ^{ HTShowPreview(); } },
-		@{ @"type": @"action", @"title": HTL(@"Secondary Login", @"보조 로그인"), @"set": ^{ if (login) login(); },
+		@{ @"type": @"switch", @"key": kHandoffKey, @"default": @YES, @"title": HTL(@"Apple Haptics Off Screen"), @"visible": own, @"set": ^(id v) { HTApply(); } },
+		@{ @"type": @"action", @"title": HTL(@"Vibrations Preview"), @"visible": own, @"set": ^{ HTShowPreview(); } },
+		@{ @"type": @"action", @"title": HTL(@"Secondary Login"), @"set": ^{ if (login) login(); },
 		   @"visible": ^BOOL { return own() && login && user && !user(); } },
 	],
 	             @"footer": ^NSString * { return HTStatus(); } } ];

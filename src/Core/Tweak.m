@@ -7,6 +7,7 @@
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #import <mach-o/loader.h>
+#import <mach-o/getsect.h>
 #import <dlfcn.h>
 #import <OSLog/OSLog.h>
 #import <os/log.h>
@@ -28,45 +29,102 @@ static void TTLog(NSString *fmt, ...) {
 #define TT_DEV [TT_BUILD hasPrefix:@"dev"]
 static NSString *const kRepo = @"seomin0610/Perigee";
 
-static NSString *TTL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
-}
 static id TTAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 
-// dylib, English, Korean, class with +ttSections, icon, can be turned off, what it does (English, Korean), on by default, prefix of its settings keys
+static NSObject *gLangLock;
+static NSDictionary<NSString *, NSData *> *gLangFiles;
+static NSString *gLangAuto, *gLangCode;
+static NSDictionary<NSString *, NSString *> *gLang;
+
+static NSString *TTLangPick(NSArray<NSString *> *have) {
+	for (NSString *pref in NSLocale.preferredLanguages) {
+		NSMutableArray *parts = [[pref componentsSeparatedByString:@"-"] mutableCopy];
+		for (; parts.count; [parts removeLastObject]) {
+			NSString *code = [parts componentsJoinedByString:@"-"];
+			if ([code isEqualToString:@"en"] || [have containsObject:code]) return code;
+		}
+	}
+	return @"en";
+}
+
+static NSArray<NSString *> *TTLangSpecs(NSString *s) {
+	static NSRegularExpression *re;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ re = [NSRegularExpression regularExpressionWithPattern:@"%(?:(\\d+)\\$)?([-+ #0']*\\d*(?:\\.\\d+)?(?:hh|h|ll|l|q|z|t|j|L)?[@a-zA-Z])" options:0 error:nil]; });
+	NSMutableDictionary *byPos = [NSMutableDictionary dictionary];
+	NSUInteger i = 0;
+	for (NSTextCheckingResult *m in [re matchesInString:s options:0 range:NSMakeRange(0, s.length)]) {
+		NSRange p = [m rangeAtIndex:1];
+		byPos[@(p.location == NSNotFound ? ++i : (NSUInteger)[s substringWithRange:p].integerValue)] = [s substringWithRange:[m rangeAtIndex:2]];
+	}
+	return [byPos objectsForKeys:[byPos.allKeys sortedArrayUsingSelector:@selector(compare:)] notFoundMarker:@""];
+}
+
+static NSDictionary *TTLangRead(NSData *data) {
+	NSDictionary *d = data ? TTAs([NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:NULL], NSDictionary.class) : nil;
+	NSMutableDictionary *strings = [NSMutableDictionary dictionary];
+	[d enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+		if ([k isKindOfClass:NSString.class] && [v isKindOfClass:NSString.class] && [v length] && [TTLangSpecs(k) isEqualToArray:TTLangSpecs(v)]) strings[k] = v;
+	}];
+	return strings;
+}
+
+NSString *TTLang(NSString *en) {
+	@synchronized (gLangLock) {
+		NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
+		NSString *code = lang == 1 ? @"en" : lang == 2 ? @"ko" : gLangAuto;
+		if (!code || [code isEqualToString:@"en"]) return en;
+		if (![code isEqualToString:gLangCode]) {
+			gLangCode = code;
+			gLang = TTLangRead(gLangFiles[code]);
+		}
+		return gLang[en] ?: en;
+	}
+}
+static NSString *TTL(NSString *en) { return TTLang(en); }
+
+static void TTLangLoad(void) {
+	gLangLock = [NSObject new];
+	Dl_info info;
+	unsigned long size = 0;
+	uint8_t *p = dladdr((void *)TTLangLoad, &info) ? getsectiondata(info.dli_fbase, "__TEXT", "__lang", &size) : NULL;
+	gLangFiles = TTAs(p ? [NSPropertyListSerialization propertyListWithData:[NSData dataWithBytesNoCopy:p length:size freeWhenDone:NO] options:0 format:NULL error:NULL] : nil, NSDictionary.class);
+	gLangAuto = TTLangPick(gLangFiles.allKeys);
+}
+
+// dylib, name, class with +ttSections, icon, can be turned off, what it does, on by default, prefix of its settings keys
 static NSArray<NSArray *> *TTTweaks(void) {
 	return @[
-		@[ @"PerigeeLyrics", @"Perigee Lyrics", @"Perigee 가사", @"RLSettings", @"music.note.list", @YES,
-		   @"Synced lyrics, translations and a moving backdrop", @"싱크 가사, 번역, 움직이는 배경", @YES, @"rl." ],
-		@[ @"TidalLockLyrics", @"Lock Screen", @"잠금화면", @"LLSettings", @"lock.iphone", @YES,
-		   @"Lyrics and moving covers on the lock screen", @"잠금화면 가사와 움직이는 커버", @NO, @"ll." ],
-		@[ @"TidalMeanings", @"Lyrics Meanings", @"가사 해설", @"MTSettings", @"quote.bubble", @YES,
-		   @"Genius annotations for lyric lines", @"가사 줄별 Genius 해설", @NO, @"mt." ],
-		@[ @"TidalHaptics", @"Music Haptics", @"음악 햅틱", @"HTSettings", @"iphone.radiowaves.left.and.right", @YES,
-		   @"Taps along with the song", @"곡에 맞춰 울리는 햅틱", @NO, @"ht." ],
-		@[ @"TidalKoreanSearch", @"Korean Search", @"한글 검색", @"KSSettings", @"magnifyingglass", @YES,
-		   @"Find songs by their Korean names", @"한글 이름으로 곡 찾기", @NO, @"ks." ],
-		@[ @"TidalLiquidTab", @"Liquid Glass Tab Bar", @"리퀴드 글래스 탭 바", @"LTSettings", @"dock.rectangle", @YES,
-		   @"iOS 26 floating tab bar", @"iOS 26 떠 있는 탭 바", @NO, @"lt." ],
-		@[ @"TidalPrivacy", @"Privacy", @"개인정보 보호", @"PVSettings", @"hand.raised", @YES,
-		   @"Blocks TIDAL's trackers", @"TIDAL 추적 차단", @YES, @"tt.privacy." ],
-		@[ @"TidalOffline", @"Offline Download", @"오프라인 다운로드", @"OFSettings", @"arrow.down.circle", @YES,
-		   @"Pick v1 or v2 for each download", @"다운로드할 때 v1, v2 선택", @NO, @"tt.offline." ],
-		@[ @"TidalLoudness", @"Even Volume", @"곡 간 볼륨 맞춤", @"LDSettings", @"speaker.wave.2", @YES,
-		   @"Same volume from song to song", @"곡마다 같은 볼륨으로", @NO, @"ld." ],
-		@[ @"TidalKaraoke", @"Karaoke", @"노래방", @"KRSettings", @"music.mic", @YES,
-		   @"Turns the vocals down", @"보컬을 줄여 MR처럼", @NO, @"kr." ],
-		@[ @"TidalHeadphoneEQ", @"Headphone EQ", @"헤드폰 보정", @"HESettings", @"headphones", @YES,
-		   @"AutoEq curve for your headphone model", @"헤드폰 모델별 AutoEq 보정", @NO, @"he." ],
-		@[ @"TidalQuickSeek", @"Instant Seek", @"즉시 넘기기", @"QSSettings", @"forward.end", @YES,
-		   @"Songs, lyric taps and the seek bar play right away", @"곡 시작, 가사 탭, 재생바 넘기기가 바로 재생", @YES, @"qs." ],
-		@[ @"TidalCache", @"Song Cache", @"곡 캐시", @"CASettings", @"internaldrive", @YES,
-		   @"Songs you've played start right away", @"들었던 곡은 바로 재생", @YES, @"ca." ],
-		@[ @"TidalMonochrome", @"Unavailable Songs", @"재생 불가 곡", @"MCSettings", @"lock.open", @YES,
-		   @"Plays songs TIDAL won't stream from Monochrome or YouTube Music", @"TIDAL이 막은 곡을 Monochrome이나 YouTube Music에서 재생", @YES, @"mc." ],
-		@[ @"TidalSideloadFix", @"Sideload Fix", @"사이드로드 수정", @"", @"key", @NO, // login breaks without it
-		   @"Keeps you signed in after sideloading", @"사이드로드해도 로그인 유지", @YES, @"" ],
+		@[ @"PerigeeLyrics", TTL(@"Perigee Lyrics"), @"RLSettings", @"music.note.list", @YES,
+		   TTL(@"Synced lyrics, translations and a moving backdrop"), @YES, @"rl." ],
+		@[ @"TidalLockLyrics", TTL(@"Lock Screen"), @"LLSettings", @"lock.iphone", @YES,
+		   TTL(@"Lyrics and moving covers on the lock screen"), @NO, @"ll." ],
+		@[ @"TidalMeanings", TTL(@"Lyrics Meanings"), @"MTSettings", @"quote.bubble", @YES,
+		   TTL(@"Genius annotations for lyric lines"), @NO, @"mt." ],
+		@[ @"TidalHaptics", TTL(@"Music Haptics"), @"HTSettings", @"iphone.radiowaves.left.and.right", @YES,
+		   TTL(@"Taps along with the song"), @NO, @"ht." ],
+		@[ @"TidalKoreanSearch", TTL(@"Korean Search"), @"KSSettings", @"magnifyingglass", @YES,
+		   TTL(@"Find songs by their Korean names"), @NO, @"ks." ],
+		@[ @"TidalLiquidTab", TTL(@"Liquid Glass Tab Bar"), @"LTSettings", @"dock.rectangle", @YES,
+		   TTL(@"iOS 26 floating tab bar"), @NO, @"lt." ],
+		@[ @"TidalPrivacy", TTL(@"Privacy"), @"PVSettings", @"hand.raised", @YES,
+		   TTL(@"Blocks TIDAL's trackers"), @YES, @"tt.privacy." ],
+		@[ @"TidalOffline", TTL(@"Offline Download"), @"OFSettings", @"arrow.down.circle", @YES,
+		   TTL(@"Pick v1 or v2 for each download"), @NO, @"tt.offline." ],
+		@[ @"TidalLoudness", TTL(@"Even Volume"), @"LDSettings", @"speaker.wave.2", @YES,
+		   TTL(@"Same volume from song to song"), @NO, @"ld." ],
+		@[ @"TidalKaraoke", TTL(@"Karaoke"), @"KRSettings", @"music.mic", @YES,
+		   TTL(@"Turns the vocals down"), @NO, @"kr." ],
+		@[ @"TidalHeadphoneEQ", TTL(@"Headphone EQ"), @"HESettings", @"headphones", @YES,
+		   TTL(@"AutoEq curve for your headphone model"), @NO, @"he." ],
+		@[ @"TidalQuickSeek", TTL(@"Instant Seek"), @"QSSettings", @"forward.end", @YES,
+		   TTL(@"Songs, lyric taps and the seek bar play right away"), @YES, @"qs." ],
+		@[ @"TidalCache", TTL(@"Song Cache"), @"CASettings", @"internaldrive", @YES,
+		   TTL(@"Songs you've played start right away"), @YES, @"ca." ],
+		@[ @"TidalMonochrome", TTL(@"Unavailable Songs"), @"MCSettings", @"lock.open", @YES,
+		   TTL(@"Plays songs TIDAL won't stream from Monochrome or YouTube Music"), @YES, @"mc." ],
+		@[ @"TidalSideloadFix", TTL(@"Sideload Fix"), @"", @"key", @NO, // login breaks without it
+		   TTL(@"Keeps you signed in after sideloading"), @YES, @"" ],
 	];
 }
 
@@ -75,7 +133,7 @@ static NSString *const kSeenBuild = @"tt.seenBuild";
 static NSString *TTKey(NSString *dylib) { return [NSString stringWithFormat:@"tt.%@.enabled", dylib]; }
 static BOOL TTOn(NSArray *t) {
 	id v = [NSUserDefaults.standardUserDefaults objectForKey:TTKey(t[0])];
-	return v ? [v boolValue] : [t[8] boolValue];
+	return v ? [v boolValue] : [t[6] boolValue];
 }
 
 static NSDictionary<NSString *, NSString *> *gVersions;
@@ -129,14 +187,14 @@ static UIViewController *TTTop(void) {
 static void TTAlert(NSString *title, NSString *message, NSArray<UIAlertAction *> *actions) {
 	UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
 	for (UIAlertAction *a in actions) [ac addAction:a];
-	if (!actions.count) [ac addAction:[UIAlertAction actionWithTitle:TTL(@"OK", @"확인") style:UIAlertActionStyleCancel handler:nil]];
+	if (!actions.count) [ac addAction:[UIAlertAction actionWithTitle:TTL(@"OK") style:UIAlertActionStyleCancel handler:nil]];
 	[TTTop() presentViewController:ac animated:YES completion:nil];
 }
 
 static void TTAskRestart(void) {
-	TTAlert(TTL(@"Restart TIDAL to apply this change.", @"이 사항을 적용하려면 앱 재시작이 필요합니다."), nil, @[
-		[UIAlertAction actionWithTitle:TTL(@"Later", @"나중에") style:UIAlertActionStyleCancel handler:nil],
-		[UIAlertAction actionWithTitle:TTL(@"Restart", @"재시작") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+	TTAlert(TTL(@"Restart TIDAL to apply this change."), nil, @[
+		[UIAlertAction actionWithTitle:TTL(@"Later") style:UIAlertActionStyleCancel handler:nil],
+		[UIAlertAction actionWithTitle:TTL(@"Restart") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
 			[NSUserDefaults.standardUserDefaults synchronize];
 			[UIApplication.sharedApplication performSelector:@selector(suspend)];
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{ exit(0); });
@@ -206,7 +264,7 @@ static NSAttributedString *TTNotes(NSString *md) {
 
 static void TTShowUpdate(NSString *latest, NSString *notes) {
 	UIViewController *vc = [UIViewController new];
-	vc.title = TTL(@"Update Available", @"업데이트 사용 가능");
+	vc.title = TTL(@"Update Available");
 	vc.view.backgroundColor = UIColor.systemBackgroundColor;
 	__weak UIViewController *wvc = vc;
 	vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
@@ -229,7 +287,7 @@ static void TTShowUpdate(NSString *latest, NSString *notes) {
 
 	UIButtonConfiguration *gc = UIButtonConfiguration.filledButtonConfiguration;
 	if (@available(iOS 26.0, *)) gc = UIButtonConfiguration.prominentGlassButtonConfiguration;
-	gc.title = TTL(@"Get It on GitHub", @"GitHub에서 받기");
+	gc.title = TTL(@"Get It on GitHub");
 	gc.buttonSize = UIButtonConfigurationSizeLarge;
 	gc.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
 	UIButton *get = [UIButton buttonWithConfiguration:gc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
@@ -237,7 +295,7 @@ static void TTShowUpdate(NSString *latest, NSString *notes) {
 		[wvc dismissViewControllerAnimated:YES completion:nil];
 	}]];
 	UIButtonConfiguration *sc = UIButtonConfiguration.plainButtonConfiguration;
-	sc.title = TTL(@"Skip This Version", @"이 버전 건너뛰기");
+	sc.title = TTL(@"Skip This Version");
 	sc.buttonSize = UIButtonConfigurationSizeLarge;
 	UIButton *skip = [UIButton buttonWithConfiguration:sc primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
 		[NSUserDefaults.standardUserDefaults setObject:latest forKey:@"tt.skip"];
@@ -300,9 +358,9 @@ static void TTShowChanges(void) {
 		NSString *notes = TTAs(j[@"body"], NSString.class);
 		NSString *tag = TTAs(j[@"tag_name"], NSString.class) ?: TT_BUILD;
 		dispatch_async(dispatch_get_main_queue(), ^{
-			if (!notes.length) return TTAlert(TTL(@"Couldn't load what's new", @"변경 내용을 불러오지 못했어요"), TTL(@"Check your connection and try again.", @"연결을 확인하고 다시 시도해 주세요."), nil);
+			if (!notes.length) return TTAlert(TTL(@"Couldn't load what's new"), TTL(@"Check your connection and try again."), nil);
 			UIViewController *vc = [UIViewController new];
-			vc.title = TTL(@"What's New", @"이번 업데이트");
+			vc.title = TTL(@"What's New");
 			vc.view.backgroundColor = UIColor.systemBackgroundColor;
 			__weak UIViewController *wvc = vc;
 			vc.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
@@ -459,9 +517,9 @@ static void TTV1Done(UIViewController *vc, NSString *title, NSString *message) {
 
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.title = TTL(@"TIDAL Login", @"TIDAL 로그인");
+	self.title = TTL(@"TIDAL Login");
 	self.navigationItem.leftBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemCancel target:self action:@selector(close)];
-	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:TTL(@"Passkey", @"패스키") style:UIBarButtonItemStylePlain target:self action:@selector(passkey)];
+	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:TTL(@"Passkey") style:UIBarButtonItemStylePlain target:self action:@selector(passkey)];
 	uint8_t raw[32];
 	arc4random_buf(raw, sizeof raw);
 	_verifier = TTBase64URL([NSData dataWithBytes:raw length:sizeof raw]);
@@ -508,7 +566,7 @@ static void TTV1Done(UIViewController *vc, NSString *title, NSString *message) {
 	UIViewController *nav = self.navigationController;
 	if (!code) {
 		TTLog(@"v1 login: no code from %@ (%@)", redirect, error ?: @"");
-		return TTV1Done(nav, TTL(@"Login failed", @"로그인에 실패했어요"), error);
+		return TTV1Done(nav, TTL(@"Login failed"), error);
 	}
 	TTV1Auth(@"token",
 	         @{ @"code": code, @"client_id": TTV1Client(NO), @"grant_type": @"authorization_code", @"redirect_uri": redirect, @"scope": kV1Scope, @"code_verifier": _verifier,
@@ -516,12 +574,12 @@ static void TTV1Done(UIViewController *vc, NSString *title, NSString *message) {
 	         ^(NSDictionary *j, NSInteger status) {
 		         if (!TTAs(j[@"access_token"], NSString.class)) {
 			         TTLog(@"v1 login failed (%ld %@)", (long)status, j[@"error"] ?: @"");
-			         return TTV1Done(nav, TTL(@"Login failed", @"로그인에 실패했어요"), j[@"error_description"] ?: j[@"error"]);
+			         return TTV1Done(nav, TTL(@"Login failed"), j[@"error_description"] ?: j[@"error"]);
 		         }
 		         TTV1Save(TTV1Record(j, nil));
 		         TTLog(@"v1 login ok (%@)", redirect);
-		         TTV1Done(nav, TTL(@"Logged in", @"로그인했어요"),
-		                  TTL(@"Offline Download (v1) and Music Haptics (song analysis) now use this login.", @"이제 오프라인 다운로드(v1)와 음악 햅틱(곡 분석)이 이 로그인을 써요."));
+		         TTV1Done(nav, TTL(@"Logged in"),
+		                  TTL(@"Offline Download (v1) and Music Haptics (song analysis) now use this login."));
 	         });
 }
 @end
@@ -694,7 +752,7 @@ static NSString *TTString(id textOrBlock) {
 - (instancetype)initWithTweak:(NSArray *)tweak {
 	if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
 		_tweak = tweak;
-		self.title = TTL(tweak[1], tweak[2]);
+		self.title = tweak[1];
 		self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
 	}
 	return self;
@@ -712,15 +770,15 @@ static NSString *TTString(id textOrBlock) {
 	BOOL ran = gLaunchOn[dylib].boolValue;
 	NSMutableArray *sections = [NSMutableArray array];
 	NSString *about = dylib;
-	if ([_tweak[5] boolValue]) {
-		NSString *footer = TTL(@"Takes effect the next time TIDAL starts.", @"TIDAL을 다시 시작하면 적용돼요.");
-		if (!ran) footer = [footer stringByAppendingString:TTL(@" Its settings show up once it's running.", @" 켜진 채로 시작하면 설정이 나와요.")];
-		[sections addObject:@{ @"items": @[ @{ @"type": @"switch", @"key": TTKey(dylib), @"default": _tweak[8], @"restart": @(ran), @"title": TTL(@"Enabled", @"사용") } ],
+	if ([_tweak[4] boolValue]) {
+		NSString *footer = TTL(@"Takes effect the next time TIDAL starts.");
+		if (!ran) footer = [footer stringByAppendingString:TTL(@" Its settings show up once it's running.")];
+		[sections addObject:@{ @"items": @[ @{ @"type": @"switch", @"key": TTKey(dylib), @"default": _tweak[6], @"restart": @(ran), @"title": TTL(@"Enabled") } ],
 		                       @"footer": [NSString stringWithFormat:@"%@\n%@", footer, about] }];
 	} else {
-		[sections addObject:@{ @"items": @[], @"footer": [NSString stringWithFormat:@"%@\n%@", TTL(@"Always on: TIDAL needs it.", @"항상 켜져 있어요: TIDAL에 필요해요."), about] }];
+		[sections addObject:@{ @"items": @[], @"footer": [NSString stringWithFormat:@"%@\n%@", TTL(@"Always on: TIDAL needs it."), about] }];
 	}
-	Class cls = NSClassFromString(_tweak[3]);
+	Class cls = NSClassFromString(_tweak[2]);
 	if (ran && [cls respondsToSelector:@selector(ttSections)])
 		for (NSDictionary *s in [cls performSelector:@selector(ttSections)]) {
 			NSArray *items = [s[@"items"] filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSDictionary *i, id b) {
@@ -808,7 +866,7 @@ static NSString *TTString(id textOrBlock) {
 				return;
 			}
 			UIAlertController *ac = [UIAlertController alertControllerWithTitle:confirm[0] message:confirm[1] preferredStyle:UIAlertControllerStyleAlert];
-			[ac addAction:[UIAlertAction actionWithTitle:TTL(@"Cancel", @"취소") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
+			[ac addAction:[UIAlertAction actionWithTitle:TTL(@"Cancel") style:UIAlertActionStyleCancel handler:^(UIAlertAction *x) {
 				[s setOn:NO animated:YES];
 			}]];
 			[ac addAction:[UIAlertAction actionWithTitle:confirm[2] style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
@@ -907,7 +965,7 @@ static NSString *TTString(id textOrBlock) {
 	} else if ([type isEqualToString:@"text"] || [type isEqualToString:@"number"]) {
 		NSString *v = TTValue(item);
 		NSString *(^fmt)(double) = item[@"format"];
-		c.secondaryText = fmt ? fmt(v.doubleValue) : !v.length ? TTL(@"Not set", @"없음") : [item[@"secure"] boolValue] ? [@"••••" stringByAppendingString:[v substringFromIndex:MAX(0, (NSInteger)v.length - 6)]] : v;
+		c.secondaryText = fmt ? fmt(v.doubleValue) : !v.length ? TTL(@"Not set") : [item[@"secure"] boolValue] ? [@"••••" stringByAppendingString:[v substringFromIndex:MAX(0, (NSInteger)v.length - 6)]] : v;
 		cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 		cell.selectionStyle = UITableViewCellSelectionStyleDefault;
 	} else if ([type isEqualToString:@"action"]) {
@@ -950,8 +1008,8 @@ static NSString *TTString(id textOrBlock) {
 		}];
 		__weak UIAlertController *wac = ac;
 		__weak TTTweakPage *ws = self;
-		[ac addAction:[UIAlertAction actionWithTitle:TTL(@"Cancel", @"취소") style:UIAlertActionStyleCancel handler:nil]];
-		[ac addAction:[UIAlertAction actionWithTitle:TTL(@"Save", @"저장") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+		[ac addAction:[UIAlertAction actionWithTitle:TTL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
+		[ac addAction:[UIAlertAction actionWithTitle:TTL(@"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
 			NSString *s = [wac.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
 			if (number && s.length) {
 				NSScanner *sc = [NSScanner scannerWithString:s];
@@ -970,9 +1028,9 @@ static NSString *TTString(id textOrBlock) {
 
 // id, English, Korean, icon, key prefixes it owns
 static NSArray<NSArray *> *TTBackupGroups(void) {
-	NSMutableArray *groups = [NSMutableArray arrayWithObject:@[ @"Perigee", @"General", @"일반", @"gearshape", @[ kHomePress ] ]];
+	NSMutableArray *groups = [NSMutableArray arrayWithObject:@[ @"Perigee", TTL(@"General"), @"gearshape", @[ kHomePress ] ]];
 	for (NSArray *t in TTTweaks())
-		if ([t[5] boolValue] || [t[9] length]) [groups addObject:@[ t[0], t[1], t[2], t[4], [t[9] length] ? @[ TTKey(t[0]), t[9] ] : @[ TTKey(t[0]) ] ]];
+		if ([t[4] boolValue] || [t[7] length]) [groups addObject:@[ t[0], t[1], t[3], [t[7] length] ? @[ TTKey(t[0]), t[7] ] : @[ TTKey(t[0]) ] ]];
 	return groups;
 }
 
@@ -984,7 +1042,7 @@ static BOOL TTGroupHas(NSArray *group, id k) {
 		skip = [NSSet setWithArray:@[ @"tt.offline.handled", @"tt.offline.files", @"tt.offline.noCoreShown", @"rl.mxmToken", @"rl.spicyRefused" ]];
 	});
 	if (![k isKindOfClass:NSString.class] || [skip containsObject:k]) return NO;
-	for (NSString *p in group[4])
+	for (NSString *p in group[3])
 		if ([k hasPrefix:p]) return YES;
 	return NO;
 }
@@ -1018,15 +1076,15 @@ static void TTRestore(NSURL *url) {
 	for (NSArray *g in TTBackupGroups())
 		if (TTAs(settings[g[0]], NSDictionary.class)) {
 			[groups addObject:g];
-			[names addObject:TTL(g[1], g[2])];
+			[names addObject:g[1]];
 		}
-	if (!TTAs(plist[@"perigee"], NSString.class) || !groups.count) return TTAlert(TTL(@"Not a Perigee backup", @"Perigee 백업 파일이 아니에요"), nil, nil);
+	if (!TTAs(plist[@"perigee"], NSString.class) || !groups.count) return TTAlert(TTL(@"Not a Perigee backup"), nil, nil);
 	NSDate *date = TTAs(plist[@"date"], NSDate.class);
 	NSString *when = date ? [NSDateFormatter localizedStringFromDate:date dateStyle:NSDateFormatterMediumStyle timeStyle:NSDateFormatterShortStyle] : plist[@"perigee"];
-	NSString *message = [NSString stringWithFormat:TTL(@"These settings will be replaced with the backup from %@:\n%@", @"아래 설정이 %@ 백업으로 바뀌어요.\n%@"), when, [names componentsJoinedByString:@", "]];
-	TTAlert(TTL(@"Restore settings?", @"설정을 복원할까요?"), message, @[
-		[UIAlertAction actionWithTitle:TTL(@"Cancel", @"취소") style:UIAlertActionStyleCancel handler:nil],
-		[UIAlertAction actionWithTitle:TTL(@"Restore", @"복원") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+	NSString *message = [NSString stringWithFormat:TTL(@"These settings will be replaced with the backup from %@:\n%@"), when, [names componentsJoinedByString:@", "]];
+	TTAlert(TTL(@"Restore settings?"), message, @[
+		[UIAlertAction actionWithTitle:TTL(@"Cancel") style:UIAlertActionStyleCancel handler:nil],
+		[UIAlertAction actionWithTitle:TTL(@"Restore") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
 			NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
 			NSDictionary *prefs = TTPrefs();
 			for (NSArray *g in groups) {
@@ -1043,7 +1101,7 @@ static void TTRestore(NSURL *url) {
 }
 
 static void TTShare(UIViewController *vc, NSURL *file, id<UIPopoverPresentationControllerSourceItem> source) {
-	if (!file) return TTAlert(TTL(@"Couldn't save the file", @"파일을 저장하지 못했어요"), nil, nil);
+	if (!file) return TTAlert(TTL(@"Couldn't save the file"), nil, nil);
 	UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[ file ] applicationActivities:nil];
 	share.popoverPresentationController.sourceItem = source;
 	[vc presentViewController:share animated:YES completion:nil];
@@ -1059,9 +1117,9 @@ static void TTShare(UIViewController *vc, NSURL *file, id<UIPopoverPresentationC
 
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.title = TTL(@"Back Up Settings", @"설정 백업");
+	self.title = TTL(@"Back Up Settings");
 	self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
-	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:TTL(@"Export", @"내보내기") style:UIBarButtonItemStyleDone target:self action:@selector(export:)];
+	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithTitle:TTL(@"Export") style:UIBarButtonItemStyleDone target:self action:@selector(export:)];
 	if (!gVersions) TTScan();
 	_groups = [TTBackupGroups() filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(NSArray *g, id b) { return [g[0] isEqualToString:@"Perigee"] || gVersions[g[0]]; }]];
 	_picked = [NSMutableSet set];
@@ -1071,15 +1129,15 @@ static void TTShare(UIViewController *vc, NSURL *file, id<UIPopoverPresentationC
 - (void)export:(UIBarButtonItem *)sender { TTShare(self, TTBackup(_picked), sender); }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return _groups.count; }
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return TTL(@"What to Back Up", @"백업할 항목"); }
-- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s { return TTL(@"Secondary Login isn't included.", @"보조 로그인은 포함되지 않아요."); }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return TTL(@"What to Back Up"); }
+- (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s { return TTL(@"Secondary Login isn't included."); }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
 	NSArray *g = _groups[ip.row];
 	UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
 	UIListContentConfiguration *c = UIListContentConfiguration.cellConfiguration;
-	c.text = TTL(g[1], g[2]);
-	c.image = [UIImage systemImageNamed:g[3]];
+	c.text = g[1];
+	c.image = [UIImage systemImageNamed:g[2]];
 	cell.contentConfiguration = c;
 	cell.accessoryType = [_picked containsObject:g[0]] ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
 	return cell;
@@ -1102,19 +1160,19 @@ static void TTShare(UIViewController *vc, NSURL *file, id<UIPopoverPresentationC
 
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.title = TTL(@"Back Up & Restore", @"백업 및 복원");
+	self.title = TTL(@"Back Up & Restore");
 	self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
 }
 
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return 2; }
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-	return TTL(@"Saves your Perigee settings to a single .perigeebak file, or loads them back from one.", @"Perigee 설정을 .perigeebak 파일 하나로 저장하거나 불러와요.");
+	return TTL(@"Saves your Perigee settings to a single .perigeebak file, or loads them back from one.");
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
 	UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
 	UIListContentConfiguration *c = UIListContentConfiguration.cellConfiguration;
-	c.text = ip.row ? TTL(@"Restore Settings", @"설정 복원") : TTL(@"Back Up Settings", @"설정 백업");
+	c.text = ip.row ? TTL(@"Restore Settings") : TTL(@"Back Up Settings");
 	if (ip.row) c.textProperties.color = self.view.tintColor;
 	else cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 	cell.contentConfiguration = c;
@@ -1147,7 +1205,7 @@ typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowBac
 
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.title = TTL(@"Settings", @"설정");
+	self.title = TTL(@"Settings");
 	self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeAlways;
 	self.navigationController.navigationBar.prefersLargeTitles = YES;
 	self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemClose target:self action:@selector(close)];
@@ -1199,10 +1257,10 @@ typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowBac
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tv { return 4; }
 - (NSInteger)tableView:(UITableView *)tv numberOfRowsInSection:(NSInteger)s { return s == 0 ? _tweaks.count : s == 3 ? 3 + (_showTweaks ? gLoaded.count : 0) : s == 2 ? TTRowTestUpdate + TT_DEV : 1; }
-- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 2 ? TTL(@"Advanced", @"고급") : s == 3 ? TTL(@"About Perigee", @"Perigee 정보") : nil; }
+- (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s { return s == 2 ? TTL(@"Advanced") : s == 3 ? TTL(@"About Perigee") : nil; }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-	return s == 2 ? TTL(@"Used to get audio without HLS FairPlay or DRM.", @"HLS FairPlay 및 DRM이 걸려있지 않은 음원을 받을 때 사용합니다.") : nil;
+	return s == 2 ? TTL(@"Used to get audio without HLS FairPlay or DRM.") : nil;
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -1211,17 +1269,17 @@ typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowBac
 	if (ip.section == 0) {
 		NSArray *t = _tweaks[ip.row];
 		c = UIListContentConfiguration.subtitleCellConfiguration;
-		c.text = TTL(t[1], t[2]);
-		c.secondaryText = TTL(t[6], t[7]);
-		if (TTOn(t) != gLaunchOn[t[0]].boolValue) c.secondaryText = TTL(@"Restart TIDAL to apply", @"TIDAL을 다시 시작하면 적용돼요");
-		else if (!TTOn(t)) c.secondaryText = TTL(@"Off", @"꺼짐");
+		c.text = t[1];
+		c.secondaryText = t[5];
+		if (TTOn(t) != gLaunchOn[t[0]].boolValue) c.secondaryText = TTL(@"Restart TIDAL to apply");
+		else if (!TTOn(t)) c.secondaryText = TTL(@"Off");
 		c.secondaryTextProperties.color = UIColor.secondaryLabelColor;
-		c.image = [UIImage systemImageNamed:t[4]];
+		c.image = [UIImage systemImageNamed:t[3]];
 		c.imageProperties.tintColor = TTOn(t) ? nil : UIColor.tertiaryLabelColor;
 		cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 	} else if (ip.section == 1) {
 		c = UIListContentConfiguration.cellConfiguration;
-		c.text = TTL(@"Hold Home Tab to Open", @"홈 탭 길게 눌러서 열기");
+		c.text = TTL(@"Hold Home Tab to Open");
 		UISwitch *sw = [UISwitch new];
 		sw.on = [NSUserDefaults.standardUserDefaults boolForKey:kHomePress];
 		[sw addAction:[UIAction actionWithHandler:^(UIAction *a) {
@@ -1232,47 +1290,47 @@ typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowBac
 	} else if (ip.section == 2 && ip.row == TTRowLogin) {
 		NSString *user = TTV1User();
 		c = UIListContentConfiguration.valueCellConfiguration;
-		c.text = user ? TTL(@"Log Out of Secondary Login", @"보조 로그아웃") : TTL(@"Secondary Login", @"보조 로그인");
+		c.text = user ? TTL(@"Log Out of Secondary Login") : TTL(@"Secondary Login");
 		c.secondaryText = user;
 		c.textProperties.color = user ? UIColor.systemRedColor : self.view.tintColor;
 	} else if (ip.section == 2) {
 		c = UIListContentConfiguration.cellConfiguration;
 		switch ((TTAdvancedRow)ip.row) {
-		case TTRowOnboarding: c.text = TTL(@"Reset Onboarding", @"온보딩 상태 재설정"); break;
-		case TTRowLogs: c.text = TTL(@"Export Logs", @"로그 내보내기"); break;
-		case TTRowBackup: c.text = TTL(@"Back Up & Restore", @"백업 및 복원"); break;
-		default: c.text = TTL(@"Test Update Sheet", @"업데이트 창 테스트"); break;
+		case TTRowOnboarding: c.text = TTL(@"Reset Onboarding"); break;
+		case TTRowLogs: c.text = TTL(@"Export Logs"); break;
+		case TTRowBackup: c.text = TTL(@"Back Up & Restore"); break;
+		default: c.text = TTL(@"Test Update Sheet"); break;
 		}
 		if (ip.row == TTRowBackup) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 		else c.textProperties.color = self.view.tintColor;
 	} else if (ip.row == 0) {
 		c = UIListContentConfiguration.valueCellConfiguration;
-		c.text = TTL(@"Version", @"버전");
+		c.text = TTL(@"Version");
 		c.secondaryText = TT_BUILD;
 		cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
 	} else if (ip.row == 1) {
 		c = UIListContentConfiguration.valueCellConfiguration;
-		c.text = TTL(@"Check for Updates", @"업데이트 확인");
+		c.text = TTL(@"Check for Updates");
 		c.textProperties.color = self.view.tintColor;
 		switch (gUpdate) {
 		case TTUpdateUnknown: break;
-		case TTUpdateChecking: c.secondaryText = TTL(@"Checking…", @"확인 중…"); break;
+		case TTUpdateChecking: c.secondaryText = TTL(@"Checking…"); break;
 		case TTUpdateLatest:
-			c.secondaryText = TTL(@"Up to date", @"최신 버전");
+			c.secondaryText = TTL(@"Up to date");
 			c.secondaryTextProperties.color = UIColor.systemGreenColor;
 			break;
 		case TTUpdateFailed:
-			c.secondaryText = TTL(@"Couldn't check", @"확인 실패");
+			c.secondaryText = TTL(@"Couldn't check");
 			c.secondaryTextProperties.color = UIColor.systemRedColor;
 			break;
 		case TTUpdateAvailable:
-			c.secondaryText = [NSString stringWithFormat:TTL(@"v%@ available", @"v%@ 사용 가능"), gLatest];
+			c.secondaryText = [NSString stringWithFormat:TTL(@"v%@ available"), gLatest];
 			c.secondaryTextProperties.color = UIColor.systemOrangeColor;
 			break;
 		}
 	} else if (ip.row == 2) {
 		c = UIListContentConfiguration.valueCellConfiguration;
-		c.text = TTL(@"Tweaks", @"트윅");
+		c.text = TTL(@"Tweaks");
 		c.secondaryText = [NSString stringWithFormat:@"%lu", (unsigned long)gLoaded.count];
 		UIImageView *chevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:[UIImageSymbolConfiguration configurationWithTextStyle:UIFontTextStyleFootnote scale:UIImageSymbolScaleMedium]]];
 		chevron.tintColor = UIColor.tertiaryLabelColor;
@@ -1301,7 +1359,7 @@ typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowBac
 	else if (ip.section == 2 && ip.row == TTRowBackup) [self.navigationController pushViewController:[[TTBackupPage alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
 	else if (ip.section == 2) {
 		[NSUserDefaults.standardUserDefaults removeObjectForKey:kSeenBuild];
-		TTAlert(TTL(@"Onboarding reset", @"온보딩 상태를 재설정했어요"), TTL(@"Settings will open the next time TIDAL starts.", @"다음에 TIDAL을 열면 설정이 다시 떠요."), nil);
+		TTAlert(TTL(@"Onboarding reset"), TTL(@"Settings will open the next time TIDAL starts."), nil);
 	} else if (ip.section == 3 && ip.row == 0) TTShowChanges();
 	else if (ip.section == 3 && ip.row == 1) TTCheckUpdate(YES);
 	else if (ip.section == 3 && ip.row == 2) {
@@ -1356,7 +1414,7 @@ static void TTAddSettingsEntry(UIViewController *vc) {
 	for (UIBarButtonItem *i in ni.rightBarButtonItems) has |= i.action == @selector(openSettings:);
 	if (!has) {
 		UIBarButtonItem *b = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"puzzlepiece.extension"] style:UIBarButtonItemStylePlain target:TTCore.class action:@selector(openSettings:)];
-		b.accessibilityLabel = TTL(@"Tweaks", @"트윅");
+		b.accessibilityLabel = TTL(@"Tweaks");
 		ni.rightBarButtonItems = [ni.rightBarButtonItems ?: @[] arrayByAddingObject:b];
 	}
 	if (vc.navigationController && !vc.navigationController.navigationBarHidden) return;
@@ -1369,7 +1427,7 @@ static void TTAddSettingsEntry(UIViewController *vc) {
 		header.accessibilityIdentifier = @"tt.settings";
 		UIButtonConfiguration *c = UIButtonConfiguration.tintedButtonConfiguration;
 		if (@available(iOS 26.0, *)) c = UIButtonConfiguration.glassButtonConfiguration;
-		c.title = TTL(@"Tweaks", @"트윅 설정");
+		c.title = TTL(@"Tweaks");
 		c.image = [UIImage systemImageNamed:@"puzzlepiece.extension"];
 		c.imagePadding = 8;
 		UIButton *hb = [UIButton buttonWithConfiguration:c primaryAction:[UIAction actionWithHandler:^(UIAction *a) { [TTCore openSettings:a.sender]; }]];
@@ -1529,8 +1587,9 @@ static void TTWatchMain(void) {
 
 __attribute__((constructor)) static void TTInit(void) {
 	TTWatchMain();
+	TTLangLoad();
 	NSMutableDictionary *on = [NSMutableDictionary dictionary];
-	for (NSArray *t in TTTweaks()) on[t[0]] = @(TTOn(t) || ![t[5] boolValue]);
+	for (NSArray *t in TTTweaks()) on[t[0]] = @(TTOn(t) || ![t[4] boolValue]);
 	gLaunchOn = on;
 
 	Method m = class_getInstanceMethod(UIViewController.class, @selector(viewWillAppear:));

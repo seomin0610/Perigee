@@ -5,7 +5,7 @@
 #import <os/log.h>
 #import "Scene.h"
 
-NSString *HTL(NSString *en, NSString *ko);
+NSString *HTL(NSString *en);
 
 static NSString *const kShader = @"#include <metal_stdlib>\n"
                                  "using namespace metal;\n"
@@ -137,7 +137,7 @@ static NSString *const kShader = @"#include <metal_stdlib>\n"
 	double now = CACurrentMediaTime();
 	_scene.calm = UIAccessibilityIsReduceMotionEnabled();
 	NSUInteger count = HSFrame(&_scene, now, size.width, size.height, buffer.contents);
-	NSString *text = now - _scene.followed < 1.5 ? HTL(@"Following the song", @"곡을 따라가는 중") : HTL(@"Tap to feel it", @"탭해서 느껴보세요");
+	NSString *text = now - _scene.followed < 1.5 ? HTL(@"Following the song") : HTL(@"Tap to feel it");
 	if (![_caption.text isEqualToString:text]) _caption.text = text;
 
 	id<CAMetalDrawable> drawable = [l nextDrawable];

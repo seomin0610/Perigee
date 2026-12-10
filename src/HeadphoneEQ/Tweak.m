@@ -21,9 +21,10 @@ static void HELog(NSString *fmt, ...) {
 	os_log(OS_LOG_DEFAULT, "[TidalHeadphoneEQ] %{public}@", line);
 }
 
-static NSString *HEL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static NSString *HEL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 
 static id HEAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
@@ -50,13 +51,13 @@ static void HESetRoute(NSString *uid, NSDictionary *entry) {
 }
 
 static NSString *HEForm(NSString *form) {
-	if ([form isEqualToString:@"over-ear"]) return HEL(@"Over-ear", @"오버이어");
-	if ([form isEqualToString:@"in-ear"]) return HEL(@"In-ear", @"인이어");
-	return HEL(@"Earbud", @"이어버드");
+	if ([form isEqualToString:@"over-ear"]) return HEL(@"Over-ear");
+	if ([form isEqualToString:@"in-ear"]) return HEL(@"In-ear");
+	return HEL(@"Earbud");
 }
 
 static NSString *HEBy(NSDictionary *e) {
-	return e[@"by"] ? [NSString stringWithFormat:HEL(@"measured by %@", @"%@ 측정"), e[@"by"]] : HEL(@"Imported from a file", @"파일에서 가져옴");
+	return e[@"by"] ? [NSString stringWithFormat:HEL(@"measured by %@"), e[@"by"]] : HEL(@"Imported from a file");
 }
 
 // [name, form, measured by, path under AutoEq results/], made from AutoEq's INDEX.md at build time by models.py
@@ -196,7 +197,7 @@ static NSString *const kForms[] = { @"over-ear", @"in-ear", @"earbud" };
 - (instancetype)initWithUID:(NSString *)uid port:(NSString *)port {
 	if ((self = [super initWithStyle:UITableViewStyleInsetGrouped])) {
 		_uid = uid, _port = port;
-		self.title = HEL(@"Headphone Model", @"헤드폰 모델");
+		self.title = HEL(@"Headphone Model");
 		self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
 	}
 	return self;
@@ -208,7 +209,7 @@ static NSString *const kForms[] = { @"over-ear", @"in-ear", @"earbud" };
 	UISearchController *sc = [[UISearchController alloc] initWithSearchResultsController:nil];
 	sc.searchResultsUpdater = self;
 	sc.obscuresBackgroundDuringPresentation = NO;
-	sc.searchBar.placeholder = HEL(@"Search models", @"모델 검색");
+	sc.searchBar.placeholder = HEL(@"Search models");
 	self.navigationItem.searchController = sc;
 	self.navigationItem.hidesSearchBarWhenScrolling = NO;
 	[self updateSearchResultsForSearchController:sc];
@@ -271,7 +272,7 @@ static NSString *const kForms[] = { @"over-ear", @"in-ear", @"earbud" };
 		HEPicker *s = ws;
 		if (s) s->_busy = nil;
 		[s.tableView reloadData];
-		if (!file) return HEAlert(HEL(@"Couldn't get this curve", @"보정 곡선을 받지 못했어요"), HEL(@"Check the connection and try again.", @"연결을 확인하고 다시 해 보세요."));
+		if (!file) return HEAlert(HEL(@"Couldn't get this curve"), HEL(@"Check the connection and try again."));
 		HESetRoute(uid, @{ @"device": port, @"model": m[0], @"form": m[1], @"by": m[2], @"path": m[3], @"file": file });
 		HEApply();
 		[s.navigationController popViewControllerAnimated:YES];
@@ -291,9 +292,8 @@ static NSString *const kForms[] = { @"over-ear", @"in-ear", @"earbud" };
 	int n = text ? HEParse(text.UTF8String, &p) : -1;
 	HELog(@"import %@: %d filters", u.lastPathComponent, n);
 	if (n <= 0)
-		return HEAlert(HEL(@"Not a ParametricEQ file", @"ParametricEQ 파일이 아니에요"),
-		               HEL(@"Needs \"Preamp:\" and \"Filter N: ON PK Fc … Hz Gain … dB Q …\" lines, as Equalizer APO, AutoEq and squig.link export them.",
-		                   @"Equalizer APO, AutoEq, squig.link가 내보내는 \"Preamp:\", \"Filter N: ON PK Fc … Hz Gain … dB Q …\" 형식이어야 해요."));
+		return HEAlert(HEL(@"Not a ParametricEQ file"),
+		               HEL(@"Needs \"Preamp:\" and \"Filter N: ON PK Fc … Hz Gain … dB Q …\" lines, as Equalizer APO, AutoEq and squig.link export them."));
 	NSString *file = [NSString stringWithFormat:@"import-%@.txt", NSUUID.UUID.UUIDString];
 	[text writeToURL:[HEDir() URLByAppendingPathComponent:file] atomically:YES encoding:NSUTF8StringEncoding error:nil];
 	HESetRoute(self.uid, @{ @"device": self.port, @"model": [u.lastPathComponent.stringByDeletingPathExtension stringByReplacingOccurrencesOfString:@" ParametricEQ" withString:@""], @"file": file });
@@ -315,11 +315,11 @@ static void HEImport(void) {
 static NSString *HEStatus(void) {
 	NSString *(*user)(void) = dlsym(RTLD_DEFAULT, "TTV1User");
 	HEProfile *p = atomic_load(&gActive);
-	if (!user || !user()) return HEL(@"Needs Secondary Login (Advanced)", @"보조 로그인(고급)이 필요해요");
-	if (!p) return HEL(@"No model for this device", @"이 기기에 고른 모델이 없어요");
+	if (!user || !user()) return HEL(@"Needs Secondary Login (Advanced)");
+	if (!p) return HEL(@"No model for this device");
 	if (CFAbsoluteTimeGetCurrent() - atomic_load(&gNowAt) > 2)
-		return HEL(@"This song isn't playing through Perigee's audio (paused or downloaded song)", @"지금 곡은 Perigee 오디오를 안 거쳐요(일시정지, 저장한 곡)");
-	return [NSString stringWithFormat:HEL(@"Now: preamp %.1f dB, %d filters", @"지금: 프리앰프 %.1f dB, 필터 %d개"), p->preamp, p->n];
+		return HEL(@"This song isn't playing through Perigee's audio (paused or downloaded song)");
+	return [NSString stringWithFormat:HEL(@"Now: preamp %.1f dB, %d filters"), p->preamp, p->n];
 }
 
 @interface HESettings : NSObject
@@ -330,25 +330,23 @@ static NSString *HEStatus(void) {
 	BOOL hp = HEHeadphone();
 	NSString *uid = gUID, *port = gPort;
 	return @[
-		@{ @"items": @[ @{ @"type": @"switch", @"key": kOn, @"default": @YES, @"title": HEL(@"Headphone EQ", @"헤드폰 보정"), @"detail": HEStatus(),
+		@{ @"items": @[ @{ @"type": @"switch", @"key": kOn, @"default": @YES, @"title": HEL(@"Headphone EQ"), @"detail": HEStatus(),
 		                   @"set": ^(id v) { atomic_store(&gOn, v ? [v boolValue] : true); } } ] },
-		@{ @"header": HEL(@"Connected", @"현재 기기"),
+		@{ @"header": HEL(@"Connected"),
 		   @"items": @[
-			   @{ @"type": @"page", @"title": hp ? port : HEL(@"No headphones", @"헤드폰 없음"),
+			   @{ @"type": @"page", @"title": hp ? port : HEL(@"No headphones"),
 			      @"detail": e ? [NSString stringWithFormat:@"%@, %@", e[@"model"], HEBy(e)]
-			                   : hp ? HEL(@"Pick a model", @"모델을 골라 주세요") : HEL(@"Connect headphones to pick a model", @"헤드폰을 연결하면 모델을 고를 수 있어요"),
+			                   : hp ? HEL(@"Pick a model") : HEL(@"Connect headphones to pick a model"),
 			      @"enabled": ^BOOL { return hp; }, @"page": ^UIViewController *{ return [[HEPicker alloc] initWithUID:uid port:port]; } },
-			   @{ @"type": @"action", @"title": HEL(@"Import from File…", @"파일에서 가져오기…"), @"enabled": ^BOOL { return hp; }, @"set": ^{ HEImport(); } },
-			   @{ @"type": @"action", @"title": HEL(@"Remove Model", @"모델 해제"), @"destructive": @YES, @"visible": ^BOOL { return e != nil; },
+			   @{ @"type": @"action", @"title": HEL(@"Import from File…"), @"enabled": ^BOOL { return hp; }, @"set": ^{ HEImport(); } },
+			   @{ @"type": @"action", @"title": HEL(@"Remove Model"), @"destructive": @YES, @"visible": ^BOOL { return e != nil; },
 			      @"set": ^{
 				      HESetRoute(uid, nil);
 				      HEApply();
 			      } },
 		   ],
 		   @"footer": HEL(@"Each headphone remembers its own model and switches on when it connects. Needs Secondary Login (Advanced); applies from the next song. "
-		                  @"Curves: AutoEq, MIT License, Copyright (c) 2018-2022 Jaakko Pasanen.",
-		                  @"헤드폰마다 고른 모델을 기억해서 연결되면 바로 켜져요. 보조 로그인(고급)이 필요하고 다음 곡부터 적용돼요. "
-		                  @"보정 곡선: AutoEq, MIT License, Copyright (c) 2018-2022 Jaakko Pasanen.") },
+		                  @"Curves: AutoEq, MIT License, Copyright (c) 2018-2022 Jaakko Pasanen.") },
 	];
 }
 @end

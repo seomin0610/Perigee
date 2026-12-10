@@ -373,7 +373,7 @@ void RLSettingsChanged(NSString *key) {
 	else if ([key isEqualToString:@"fadeTint"]) { RLUntint(); RLSyncBackdrop(); }
 	else if ([key isEqualToString:@"lang"]) {
 		UIButtonConfiguration *c = gSettingsButton.configuration;
-		c.title = RLL(@"Perigee Lyrics Settings", @"Perigee 가사 설정");
+		c.title = RLL(@"Perigee Lyrics Settings");
 		gSettingsButton.configuration = c;
 	}
 }
@@ -394,7 +394,7 @@ static UIView *RLSettingsFooter(UITableView *table, UIView *old) {
 	UIView *footer = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, rowH + old.bounds.size.height)];
 	footer.accessibilityIdentifier = @"rl.settings";
 	UIButtonConfiguration *c = [UIButtonConfiguration tintedButtonConfiguration];
-	c.title = RLL(@"Perigee Lyrics Settings", @"Perigee 가사 설정");
+	c.title = RLL(@"Perigee Lyrics Settings");
 	c.image = [UIImage systemImageNamed:@"music.note.list"];
 	c.imagePadding = 8;
 	__weak UITableView *weakTable = table;

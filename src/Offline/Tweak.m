@@ -23,9 +23,10 @@ static NSMutableDictionary<NSString *, NSString *> *gTrackCollection;
 static NSMutableDictionary<NSString *, NSArray<NSURL *> *> *gDirect;
 static char kJob;
 
-static NSString *OFL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static NSString *OFL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 static id OFAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 
@@ -324,11 +325,10 @@ static void OFNoCoreNotice(void) {
 		UIWindow *w = OFAlertWindow();
 		if (!w) return;
 		[d setBool:YES forKey:@"tt.offline.noCoreShown"];
-		UIAlertController *ac = [UIAlertController alertControllerWithTitle:OFL(@"v1 downloads need TidalCore", @"v1 다운로드에는 TidalCore가 필요해요")
-		                                                            message:OFL(@"TidalCore holds the secondary login. Without it, downloads use TIDAL's own way (v2).",
-		                                                                        @"보조 로그인은 TidalCore에 있어요. 없으면 TIDAL 기본 방식(v2)으로 받아요.")
+		UIAlertController *ac = [UIAlertController alertControllerWithTitle:OFL(@"v1 downloads need TidalCore")
+		                                                            message:OFL(@"TidalCore holds the secondary login. Without it, downloads use TIDAL's own way (v2).")
 		                                                     preferredStyle:UIAlertControllerStyleAlert];
-		[ac addAction:[UIAlertAction actionWithTitle:OFL(@"OK", @"확인") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { w.hidden = YES; }]];
+		[ac addAction:[UIAlertAction actionWithTitle:OFL(@"OK") style:UIAlertActionStyleCancel handler:^(UIAlertAction *a) { w.hidden = YES; }]];
 		[w.rootViewController presentViewController:ac animated:YES completion:nil];
 	});
 }
@@ -337,9 +337,8 @@ static void OFAsk(void (^go)(BOOL v1)) {
 	dispatch_async(dispatch_get_main_queue(), ^{
 		UIWindow *w = OFAlertWindow();
 		if (!w) return go([NSUserDefaults.standardUserDefaults boolForKey:kV1]);
-		UIAlertController *ac = [UIAlertController alertControllerWithTitle:OFL(@"Download from", @"다운로드 방식")
-		                                                            message:OFL(@"v1 gets the file itself, without DRM (needs the secondary login). v2 is TIDAL's own download.",
-		                                                                        @"v1은 DRM 없는 원본 파일을, v2는 TIDAL 기본 방식으로 받아요. v1은 보조 로그인이 필요합니다.")
+		UIAlertController *ac = [UIAlertController alertControllerWithTitle:OFL(@"Download from")
+		                                                            message:OFL(@"v1 gets the file itself, without DRM (needs the secondary login). v2 is TIDAL's own download.")
 		                                                     preferredStyle:UIAlertControllerStyleAlert];
 		for (NSNumber *v1 in @[ @YES, @NO ])
 			[ac addAction:[UIAlertAction actionWithTitle:v1.boolValue ? @"v1 (playbackinfo)" : @"v2 (trackManifests)"
@@ -368,8 +367,8 @@ static void OFToken(void (^done)(NSString *token)) {
 	void (*v1Login)(void) = dlsym(RTLD_DEFAULT, "TTV1Login");
 	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
 	NSDictionary *names = [d dictionaryForKey:kNames];
-	NSDictionary *kinds = @{ @"playlists": OFL(@"Playlist", @"플레이리스트"), @"albums": OFL(@"Album", @"앨범"), @"tracks": OFL(@"Track", @"트랙"),
-		                     @"userCollectionTracks": OFL(@"My Collection", @"내 컬렉션") };
+	NSDictionary *kinds = @{ @"playlists": OFL(@"Playlist"), @"albums": OFL(@"Album"), @"tracks": OFL(@"Track"),
+		                     @"userCollectionTracks": OFL(@"My Collection") };
 	NSMutableArray *items = [NSMutableArray array];
 	sqlite3 *store = OFOpenStore(SQLITE_OPEN_READONLY);
 	for (NSString *full in d.dictionaryRepresentation.allKeys) {
@@ -378,22 +377,20 @@ static void OFToken(void (^done)(NSString *token)) {
 		UIImage *art;
 		if (!OFStored(store, key, &art)) continue;
 		[items addObject:@{ @"type": @"choice", @"key": full, @"default": @NO, @"title": names[key] ?: kind ?: key, @"detail": kind ?: key,
-			                @"image": art ?: [UIImage systemImageNamed:@"music.note.list"], @"options": @[ @[ @YES, @"v1", OFL(@"Needs the secondary login", @"보조 로그인이 필요합니다") ], @[ @NO, @"v2" ] ] }];
+			                @"image": art ?: [UIImage systemImageNamed:@"music.note.list"], @"options": @[ @[ @YES, @"v1", OFL(@"Needs the secondary login") ], @[ @NO, @"v2" ] ] }];
 	}
 	sqlite3_close(store);
 	[items sortUsingDescriptors:@[ [NSSortDescriptor sortDescriptorWithKey:@"title" ascending:YES selector:@selector(localizedStandardCompare:)] ]];
-	NSDictionary *sources = @{ @"header": OFL(@"Download source", @"다운로드 방식"), @"items": items,
-		                       @"footer": OFL(@"Each download asks once; songs added to it later use the same choice. Applies to songs downloaded from now on.",
-		                                      @"다운로드마다 한 번만 물어보고, 나중에 추가되는 곡도 같은 방식으로 받아요. 바꾸면 그다음 받는 곡부터 적용돼요.") };
+	NSDictionary *sources = @{ @"header": OFL(@"Download source"), @"items": items,
+		                       @"footer": OFL(@"Each download asks once; songs added to it later use the same choice. Applies to songs downloaded from now on.") };
 	NSDictionary *login = @{
-		@"header": OFL(@"Secondary login", @"보조 로그인"),
+		@"header": OFL(@"Secondary login"),
 		@"items": @[
-			@{ @"type": @"action", @"title": OFL(@"Log In", @"로그인"), @"set": ^{ v1Login(); }, @"visible": ^BOOL { return v1Login && v1User && !v1User(); } },
-			@{ @"type": @"action", @"title": OFL(@"Logged In", @"로그인됨"), @"enabled": ^BOOL { return NO; }, @"visible": ^BOOL { return v1User && v1User(); },
+			@{ @"type": @"action", @"title": OFL(@"Log In"), @"set": ^{ v1Login(); }, @"visible": ^BOOL { return v1Login && v1User && !v1User(); } },
+			@{ @"type": @"action", @"title": OFL(@"Logged In"), @"enabled": ^BOOL { return NO; }, @"visible": ^BOOL { return v1User && v1User(); },
 			   @"value": ^NSString * { return v1User(); } },
 		],
-		@"footer": OFL(@"v1 asks playbackinfo with this login instead of TIDAL's. TIDAL's iOS login only gets FairPlay-encrypted streams; this one gets the file itself, up to Hi-Res. Without it, v1 falls back to v2. Log out in Perigee's Settings > Advanced.",
-		               @"v1이 TIDAL 앱 로그인 대신 이 로그인으로 playbackinfo를 요청해요. TIDAL iOS 로그인으로는 FairPlay로 암호화된 것만 와요. 이 로그인은 Hi-Res까지 원본 파일로 받아요. 로그인 안 하면 v1은 v2로 받아요. 로그아웃은 Perigee 설정 > 고급에서 해요."),
+		@"footer": OFL(@"v1 asks playbackinfo with this login instead of TIDAL's. TIDAL's iOS login only gets FairPlay-encrypted streams; this one gets the file itself, up to Hi-Res. Without it, v1 falls back to v2. Log out in Perigee's Settings > Advanced."),
 	};
 	return items.count ? @[ sources, login ] : @[ login ];
 }

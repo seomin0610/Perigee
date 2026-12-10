@@ -11,6 +11,7 @@ TidalCore_CFLAGS += -D__IPHONE_OS_VERSION_MIN_REQUIRED=160000
 ifdef TT_BUILD
 TidalCore_CFLAGS += -DTT_BUILD='@"$(TT_BUILD)"'
 endif
+TidalCore_LDFLAGS = -Wl,-sectcreate,__TEXT,__lang,lang.plist
 TidalCore_FRAMEWORKS = UIKit UniformTypeIdentifiers OSLog CoreGraphics WebKit AuthenticationServices Security AVFoundation CoreMedia MediaToolbox
 TidalCore_USE_MODULES = 0
 

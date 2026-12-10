@@ -109,7 +109,7 @@ UIFont *RLLyricFont(RLFontRole r, CGFloat size) {
 }
 
 NSString *RLFontName(RLFontRole r) {
-	return RLFamily(r) ?: RLL(@"TIDAL Default", @"TIDAL 기본");
+	return RLFamily(r) ?: RLL(@"TIDAL Default");
 }
 
 static void RLFontsChanged(void) {
@@ -159,7 +159,7 @@ typedef NS_ENUM(NSInteger, RLFontSection) { RLSecPreview, RLSecRole, RLSecList, 
 
 - (void)viewDidLoad {
 	[super viewDidLoad];
-	self.title = RLL(@"Fonts", @"폰트");
+	self.title = RLL(@"Fonts");
 	__weak typeof(self) ws = self;
 	if (self.navigationController.viewControllers.firstObject == self)
 		self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
@@ -223,17 +223,17 @@ typedef NS_ENUM(NSInteger, RLFontSection) { RLSecPreview, RLSecRole, RLSecList, 
 
 - (NSString *)tableView:(UITableView *)tv titleForHeaderInSection:(NSInteger)s {
 	switch (s) {
-		case RLSecPreview: return RLL(@"Preview", @"미리보기");
-		case RLSecRole: return RLL(@"Apply To", @"적용할 곳");
-		case RLSecList: return RLL(@"Font", @"글꼴");
-		case RLSecLook: return RLL(@"All Lyrics", @"가사 전체");
+		case RLSecPreview: return RLL(@"Preview");
+		case RLSecRole: return RLL(@"Apply To");
+		case RLSecList: return RLL(@"Font");
+		case RLSecLook: return RLL(@"All Lyrics");
 		default: return nil;
 	}
 }
 
 - (NSString *)tableView:(UITableView *)tv titleForFooterInSection:(NSInteger)s {
-	if (s == RLSecList && _user.count) return RLL(@"Swipe left on a font to remove it.", @"글꼴을 왼쪽으로 밀면 삭제돼요.");
-	if (s == RLSecAdd) return RLL(@"TTF, OTF and TTC files from Files or iCloud. Pick several at once; weights of one font are grouped together. Fonts without Korean fall back to the system font for Korean text.", @"파일 앱이나 iCloud의 TTF, OTF, TTC 파일. 여러 개를 한 번에 고를 수 있고, 같은 글꼴의 굵기별 파일은 하나로 묶여요. 한글이 없는 글꼴이면 한글은 시스템 글꼴로 보여요.");
+	if (s == RLSecList && _user.count) return RLL(@"Swipe left on a font to remove it.");
+	if (s == RLSecAdd) return RLL(@"TTF, OTF and TTC files from Files or iCloud. Pick several at once; weights of one font are grouped together. Fonts without Korean fall back to the system font for Korean text.");
 	return nil;
 }
 
@@ -261,11 +261,11 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 	for (NSInteger j = 0; j < (NSInteger)lines.count; j++)
 		if (RLText(lines[j].main).length && (i < 0 || lines[j].start <= now)) i = j;
 	RLLine *line = i >= 0 ? lines[i] : nil, *next = i >= 0 && i + 1 < (NSInteger)lines.count ? lines[i + 1] : nil;
-	NSString *main = line ? RLText(line.main) : RLL(@"Lyrics look like this", @"가사는 이렇게 보여요 Lyrics");
+	NSString *main = line ? RLText(line.main) : RLL(@"Lyrics look like this");
 	NSString *bg = line.bg.count ? RLText(line.bg) : @"(ooh, yeah)";
 	NSArray *trSyls = line ? RLTrFor(line) : nil;
-	NSString *tr = trSyls.count ? RLText(trSyls) : RLL(@"Translation shows here", @"번역은 여기에 보여요");
-	NSString *after = next ? RLText(next.main) : RLL(@"Next line", @"다음 줄");
+	NSString *tr = trSyls.count ? RLText(trSyls) : RLL(@"Translation shows here");
+	NSString *after = next ? RLText(next.main) : RLL(@"Next line");
 
 	CGFloat size = 24 * RLNum(@"fontScale", 1.14);
 	UIStackView *st = [UIStackView new];
@@ -375,8 +375,8 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 
 - (UITableViewCell *)weightCell {
 	NSString *fam = RLFamily(_role), *key = [@"fontWeight" stringByAppendingString:kRoles[_role]];
-	NSString *autoWord = RLL(@"Auto", @"자동");
-	if (!fam) return [self menuCell:RLL(@"Weight", @"굵기") value:autoWord items:@[] enabled:NO];
+	NSString *autoWord = RLL(@"Auto");
+	if (!fam) return [self menuCell:RLL(@"Weight") value:autoWord items:@[] enabled:NO];
 	BOOL set = [RLDefaults objectForKey:[@"rl." stringByAppendingString:key]] != nil;
 	UIFontDescriptor *cur = RLNearest(fam, RLWeight(_role)), *def = RLNearest(fam, RLDefWeight(_role));
 	__weak typeof(self) ws = self;
@@ -396,7 +396,7 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 		[items addObject:f];
 	}
 	NSString *face = [cur objectForKey:UIFontDescriptorFaceAttribute] ?: @"";
-	return [self menuCell:RLL(@"Weight", @"굵기") value:set ? face : [NSString stringWithFormat:@"%@ (%@)", autoWord, face] items:items enabled:YES];
+	return [self menuCell:RLL(@"Weight") value:set ? face : [NSString stringWithFormat:@"%@ (%@)", autoWord, face] items:items enabled:YES];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tv cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -404,7 +404,7 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 	if (ip.section == RLSecRole && ip.row == 0) {
 		UITableViewCell *cell = [UITableViewCell new];
 		cell.selectionStyle = UITableViewCellSelectionStyleNone;
-		UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Lyrics", @"본문"), RLL(@"Background Vocals", @"배경 보컬"), RLL(@"Translation", @"번역") ]];
+		UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Lyrics"), RLL(@"Background Vocals"), RLL(@"Translation") ]];
 		seg.selectedSegmentIndex = _role;
 		seg.translatesAutoresizingMaskIntoConstraints = NO;
 		__weak typeof(self) ws = self;
@@ -426,9 +426,9 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 	if (ip.section == RLSecRole) return [self weightCell];
 	if (ip.section == RLSecLook) {
 		NSString *(^pct)(double) = ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v * 100]; };
-		if (ip.row == 0) return [self slider:@"fontScale" title:RLL(@"Size (vs. original)", @"크기 (원본 대비)") def:1.14 min:0.7 max:1.5 neutral:1 icons:@[ @"textformat.size.smaller", @"textformat.size.larger" ] name:pct];
-		if (ip.row == 1) return [self slider:@"kern" title:RLL(@"Letter Spacing", @"자간") def:-0.02 min:-0.06 max:0.08 neutral:0 icons:@[ @"arrow.right.and.line.vertical.and.arrow.left", @"arrow.left.and.line.vertical.and.arrow.right" ] name:^NSString *(double v) { return [NSString stringWithFormat:@"%+.0f%%", v * 100]; }];
-		return [self slider:@"lineGap" title:RLL(@"Line Spacing", @"줄 간격") def:1 min:0.6 max:1.5 neutral:1 icons:@[ @"arrow.down.and.line.horizontal.and.arrow.up", @"arrow.up.and.line.horizontal.and.arrow.down" ] name:pct];
+		if (ip.row == 0) return [self slider:@"fontScale" title:RLL(@"Size (vs. original)") def:1.14 min:0.7 max:1.5 neutral:1 icons:@[ @"textformat.size.smaller", @"textformat.size.larger" ] name:pct];
+		if (ip.row == 1) return [self slider:@"kern" title:RLL(@"Letter Spacing") def:-0.02 min:-0.06 max:0.08 neutral:0 icons:@[ @"arrow.right.and.line.vertical.and.arrow.left", @"arrow.left.and.line.vertical.and.arrow.right" ] name:^NSString *(double v) { return [NSString stringWithFormat:@"%+.0f%%", v * 100]; }];
+		return [self slider:@"lineGap" title:RLL(@"Line Spacing") def:1 min:0.6 max:1.5 neutral:1 icons:@[ @"arrow.down.and.line.horizontal.and.arrow.up", @"arrow.up.and.line.horizontal.and.arrow.down" ] name:pct];
 	}
 
 	UITableViewCell *cell = [UITableViewCell new];
@@ -439,30 +439,30 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 		NSString *stored = RLStored(_role);
 		BOOL on;
 		if (e == NSNull.null) {
-			c.text = RLL(@"Same as Lyrics", @"본문과 같게");
+			c.text = RLL(@"Same as Lyrics");
 			c.secondaryText = RLFontName(RLFontMain);
 			on = !stored;
 		} else if (![e length]) {
-			c.text = RLL(@"TIDAL Default", @"TIDAL 기본");
+			c.text = RLL(@"TIDAL Default");
 			on = _role == RLFontMain ? !stored.length : [stored isEqualToString:@""];
 		} else {
 			c.text = e;
 			UIFontDescriptor *d = RLNearest(e, UIFontWeightRegular);
 			if (d) c.textProperties.font = [UIFont fontWithDescriptor:d size:17];
-			NSString *kind = [_builtIn containsObject:e] ? RLL(@"Built into TIDAL", @"TIDAL 내장") : gFiles[e] ? RLL(@"Imported", @"가져온 파일") : RLL(@"System", @"시스템");
+			NSString *kind = [_builtIn containsObject:e] ? RLL(@"Built into TIDAL") : gFiles[e] ? RLL(@"Imported") : RLL(@"System");
 			NSUInteger n = RLFaces(e).count;
-			c.secondaryText = n ? [NSString stringWithFormat:RLL(@"%@, %lu weight(s)", @"%@, 굵기 %lu개"), kind, (unsigned long)n] : RLL(@"Not available", @"사용할 수 없음");
+			c.secondaryText = n ? [NSString stringWithFormat:RLL(@"%@, %lu weight(s)"), kind, (unsigned long)n] : RLL(@"Not available");
 			on = [stored isEqualToString:e];
 		}
 		cell.accessoryType = on ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
 	} else if (ip.section == RLSecAdd) {
 		c = UIListContentConfiguration.cellConfiguration;
-		c.text = ip.row ? RLL(@"Add System Font…", @"시스템 글꼴 추가…") : RLL(@"Import Font Files…", @"글꼴 파일 가져오기…");
+		c.text = ip.row ? RLL(@"Add System Font…") : RLL(@"Import Font Files…");
 		c.image = [UIImage systemImageNamed:ip.row ? @"textformat" : @"square.and.arrow.down"];
 		c.textProperties.color = self.view.tintColor;
 	} else {
 		c = UIListContentConfiguration.cellConfiguration;
-		c.text = RLL(@"Reset Font Settings", @"폰트 설정 초기화");
+		c.text = RLL(@"Reset Font Settings");
 		c.textProperties.color = UIColor.systemRedColor;
 	}
 	cell.contentConfiguration = c;
@@ -482,10 +482,10 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 		fp.delegate = self;
 		[self presentViewController:fp animated:YES completion:nil];
 	} else if (ip.section == RLSecReset) {
-		UIAlertController *ac = [UIAlertController alertControllerWithTitle:RLL(@"Reset font settings?", @"폰트 설정을 초기화할까요?") message:RLL(@"Imported fonts stay in the list.", @"가져온 글꼴은 목록에 남아요.") preferredStyle:UIAlertControllerStyleAlert];
-		[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Cancel", @"취소") style:UIAlertActionStyleCancel handler:nil]];
+		UIAlertController *ac = [UIAlertController alertControllerWithTitle:RLL(@"Reset font settings?") message:RLL(@"Imported fonts stay in the list.") preferredStyle:UIAlertControllerStyleAlert];
+		[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Cancel") style:UIAlertActionStyleCancel handler:nil]];
 		__weak typeof(self) ws = self;
-		[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Reset", @"초기화") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
+		[ac addAction:[UIAlertAction actionWithTitle:RLL(@"Reset") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *x) {
 			for (NSString *k in @[ @"fontMain", @"fontBg", @"fontTr", @"fontWeightMain", @"fontWeightBg", @"fontWeightTr", @"fontScale", @"kern", @"lineGap" ])
 				[RLDefaults removeObjectForKey:[@"rl." stringByAppendingString:k]];
 			[ws changed];
@@ -498,7 +498,7 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 	if (ip.section != RLSecList || ![_user containsObject:_fonts[ip.row]]) return nil;
 	NSString *fam = _fonts[ip.row];
 	__weak typeof(self) ws = self;
-	UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:RLL(@"Remove", @"삭제") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
+	UIContextualAction *del = [UIContextualAction contextualActionWithStyle:UIContextualActionStyleDestructive title:RLL(@"Remove") handler:^(UIContextualAction *a, UIView *v, void (^done)(BOOL)) {
 		RLDeleteFont(fam);
 		[ws reload];
 		done(YES);
@@ -536,7 +536,7 @@ static NSString *RLText(NSArray<RLSyl *> *syls) {
 	RLLog(@"font import: %lu file(s), %lu unreadable -> %@", (unsigned long)urls.count, (unsigned long)bad, first ?: @"none");
 	if (first) [self use:first];
 	if (bad) {
-		UIAlertController *ac = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:RLL(@"%lu file(s) couldn't be read as fonts.", @"글꼴로 읽을 수 없는 파일 %lu개"), (unsigned long)bad] message:nil preferredStyle:UIAlertControllerStyleAlert];
+		UIAlertController *ac = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:RLL(@"%lu file(s) couldn't be read as fonts."), (unsigned long)bad] message:nil preferredStyle:UIAlertControllerStyleAlert];
 		[ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
 		[self presentViewController:ac animated:YES completion:nil];
 	}

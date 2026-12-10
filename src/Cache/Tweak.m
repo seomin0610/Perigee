@@ -17,9 +17,10 @@ static void CALog(NSString *fmt, ...) {
 	os_log(OS_LOG_DEFAULT, "[TidalCache] %{public}@", line);
 }
 
-static NSString *CAL(NSString *en, NSString *ko) {
-	NSInteger lang = [NSUserDefaults.standardUserDefaults integerForKey:@"rl.lang"];
-	return (lang ? lang == 2 : [NSLocale.preferredLanguages.firstObject hasPrefix:@"ko"]) ? ko : en;
+static NSString *CAL(NSString *en) {
+	static NSString *(*core)(NSString *);
+	if (!core) core = (NSString *(*)(NSString *))dlsym(RTLD_DEFAULT, "TTLang");
+	return core ? core(en) : en;
 }
 
 static long long CABytes(void) {
@@ -50,7 +51,7 @@ static NSString *CAUsage(void) {
 		[u getResourceValue:&n forKey:NSURLFileSizeKey error:nil];
 		total += n.longLongValue, songs++;
 	}
-	return [NSString stringWithFormat:CAL(@"%@, %lu songs", @"%@, %lu곡"), [NSByteCountFormatter stringFromByteCount:total countStyle:NSByteCountFormatterCountStyleFile], (unsigned long)songs];
+	return [NSString stringWithFormat:CAL(@"%@, %lu songs"), [NSByteCountFormatter stringFromByteCount:total countStyle:NSByteCountFormatterCountStyleFile], (unsigned long)songs];
 }
 
 static void CAClear(void) {
@@ -75,16 +76,16 @@ static void *CAPrepare(NSString *uri, double rate, unsigned ch, unsigned maxFram
 	NSString *(*user)(void) = dlsym(RTLD_DEFAULT, "TTV1User");
 	void (*login)(void) = dlsym(RTLD_DEFAULT, "TTV1Login");
 	return @[ @{ @"items": @[
-		@{ @"type": @"number", @"key": kSize, @"default": @2, @"title": CAL(@"Size", @"최대 용량"),
+		@{ @"type": @"number", @"key": kSize, @"default": @2, @"title": CAL(@"Size"),
 		   @"format": ^NSString *(double v) { return [NSString stringWithFormat:@"%g GB", v]; },
 		   @"set": ^(id v) { CAApply(); } },
-		@{ @"type": @"switch", @"key": kHead, @"default": @YES, @"title": CAL(@"Fetch Ahead", @"미리 받기"),
+		@{ @"type": @"switch", @"key": kHead, @"default": @YES, @"title": CAL(@"Fetch Ahead"),
 		   @"set": ^(id v) { CAApply(); } },
-		@{ @"type": @"switch", @"key": kWifi, @"default": @NO, @"title": CAL(@"Wi-Fi Only", @"Wi-Fi에서만 받기"),
+		@{ @"type": @"switch", @"key": kWifi, @"default": @NO, @"title": CAL(@"Wi-Fi Only"),
 		   @"visible": ^BOOL { return CAHead(); }, @"set": ^(id v) { CAApply(); } },
-		@{ @"type": @"action", @"title": CAL(@"Clear Cache", @"캐시 비우기"), @"destructive": @YES, @"value": ^NSString * { return CAUsage(); },
+		@{ @"type": @"action", @"title": CAL(@"Clear Cache"), @"destructive": @YES, @"value": ^NSString * { return CAUsage(); },
 		   @"set": ^{ CAClear(); } },
-		@{ @"type": @"action", @"title": CAL(@"Secondary Login", @"보조 로그인"), @"set": ^{ if (login) login(); },
+		@{ @"type": @"action", @"title": CAL(@"Secondary Login"), @"set": ^{ if (login) login(); },
 		   @"visible": ^BOOL { return login && user && !user(); } },
 	] } ];
 }

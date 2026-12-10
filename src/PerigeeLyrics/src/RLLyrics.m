@@ -278,7 +278,7 @@ static NSArray<RLLine *> *RLParseAs(NSString *source, NSData *d, BOOL romanize) 
 	if (!lines.count) return nil;
 	if (romanize) RLRomanize(lines);
 	objc_setAssociatedObject(lines, @selector(RLSourceName:), RLSourceLabel(source), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-	objc_setAssociatedObject(lines, @selector(RLCredit:), credit ?: [[NSAttributedString alloc] initWithString:[NSString stringWithFormat:RLL(@"Lyrics provided by %@", @"가사 제공: %@"), RLSourceLabel(source)]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	objc_setAssociatedObject(lines, @selector(RLCredit:), credit ?: [[NSAttributedString alloc] initWithString:[NSString stringWithFormat:RLL(@"Lyrics provided by %@"), RLSourceLabel(source)]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	return lines;
 }
 

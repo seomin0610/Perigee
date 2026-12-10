@@ -2,7 +2,7 @@
 #import <Foundation/Foundation.h>
 
 void KRLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
-NSString *KRL(NSString *en, NSString *ko);
+NSString *KRL(NSString *en);
 BOOL KROn(void);
 int KRUsing(void);
 int KRKey(void);

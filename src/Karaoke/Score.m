@@ -344,7 +344,7 @@ static NSString *KRGradeName(int g) { return @[ @"Bad", @"Good", @"Cool", @"Perf
 	[super viewDidLoad];
 	self.view.backgroundColor = UIColor.systemBackgroundColor;
 	UILabel *caption = [UILabel new], *number = [UILabel new], *song = [UILabel new], *parts = [UILabel new], *counts = [UILabel new];
-	caption.text = KRL(@"Karaoke score", @"노래방 점수");
+	caption.text = KRL(@"Karaoke score");
 	caption.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
 	caption.textColor = UIColor.secondaryLabelColor;
 	UIFontDescriptor *round = [[UIFont systemFontOfSize:96 weight:UIFontWeightHeavy].fontDescriptor fontDescriptorWithDesign:UIFontDescriptorSystemDesignRounded];
@@ -382,7 +382,7 @@ static void KRFinish(void) {
 	if (sung >= kMinSung) {
 		int pitch, rhythm, phrase, score = KRTallyScore(&gTally, &pitch, &rhythm, &phrase);
 		const unsigned *g = gTally.grades;
-		NSString *parts = [NSString stringWithFormat:KRL(@"Pitch %d, Rhythm %d, Phrases %u/%u\nVibrato %u, Long tones %u", @"음정 %d, 리듬 %d, 소절 %u/%u\n비브라토 %u, 롱톤 %u"), pitch,
+		NSString *parts = [NSString stringWithFormat:KRL(@"Pitch %d, Rhythm %d, Phrases %u/%u\nVibrato %u, Long tones %u"), pitch,
 		                                             rhythm, gTally.cleared, gTally.phrases, gTally.vibratos, gTally.longTones];
 		NSString *counts = [NSString stringWithFormat:@"Perfect %u, Cool %u, Good %u, Bad %u, Miss %u", g[3], g[2], g[1], g[0], g[4]];
 		KRLog(@"score %d for %@ (%@, %@, you sang %.0f ms behind, %u mic frames moved back an octave and a fifth or so)", score, gTitle,
@@ -630,9 +630,9 @@ static void KRSettle(double song) {
 		int g = refs[done].note > 0 ? KRMatch(&gLag, mics, nm, refs[done], kWindow, &user) : 4;
 		int ev = KRTallyRef(&gTally, refs[done], g, user, gLag.lag);
 		if (refs[done].note > 0 && g != 5) gLive = g, gLiveAt = CACurrentMediaTime();
-		if (ev & KRVibrato) gEvent = KRL(@"Vibrato", @"비브라토");
-		else if (ev & KRLongTone) gEvent = KRL(@"Long tone", @"롱톤");
-		else if (ev & KRPhraseEnded) gEvent = [NSString stringWithFormat:KRL(@"Phrase %.0f%%", @"소절 %.0f%%"), gTally.phraseRate * 100];
+		if (ev & KRVibrato) gEvent = KRL(@"Vibrato");
+		else if (ev & KRLongTone) gEvent = KRL(@"Long tone");
+		else if (ev & KRPhraseEnded) gEvent = [NSString stringWithFormat:KRL(@"Phrase %.0f%%"), gTally.phraseRate * 100];
 		if (ev) gEventAt = CACurrentMediaTime();
 	}
 	[gRefs replaceBytesInRange:NSMakeRange(0, done * sizeof(KRFrame)) withBytes:NULL length:0];
@@ -737,8 +737,8 @@ void KRScoreSet(BOOL on) {
 
 NSString *KRScoreStatus(void) {
 	if (AVAudioSession.sharedInstance.recordPermission == AVAudioSessionRecordPermissionDenied)
-		return KRL(@"Needs microphone access (Settings > TIDAL)", @"마이크 권한이 필요해요 (설정 > TIDAL)");
-	return KRL(@"Compares your pitch with the singer's. Earphones recommended", @"부른 음정을 원곡 목소리와 비교해요. 이어폰 권장");
+		return KRL(@"Needs microphone access (Settings > TIDAL)");
+	return KRL(@"Compares your pitch with the singer's. Earphones recommended");
 }
 
 void KRScoreInit(void) {
