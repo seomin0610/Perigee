@@ -813,8 +813,12 @@ static double RLSmooth(double p) {
 	NSArray<RLLine *> *trLines = RLStore.shared.lines;
 	if (song && by && trLines.count) {
 		NSString *lang = RLTrLang(), *autoWord = RLL(@"Auto"), *trackId = RLSeen(song, RLStore.shared.duration)[3];
+		NSString *(^name)(NSString *) = ^NSString *(NSString *s) {
+			return [s isEqualToString:@"lyrics"] ? RLSourceName(trLines) ?: RLL(@"Lyrics") : RLTrLabel(s);
+		};
+		__block NSString *autoName;
 		NSString *(^label)(NSString *) = ^NSString *(NSString *s) {
-			return !s ? autoWord : [s isEqualToString:@"lyrics"] ? RLSourceName(trLines) ?: RLL(@"Lyrics") : RLTrLabel(s);
+			return s ? name(s) : autoName ? [NSString stringWithFormat:@"%@ (%@)", autoWord, autoName] : autoWord;
 		};
 		UIButtonConfiguration *tc = [UIButtonConfiguration grayButtonConfiguration];
 		tc.title = label(RLTrPicked(song, by, lang));
@@ -827,12 +831,20 @@ static double RLSmooth(double p) {
 			c.title = label(source);
 			weakTr.configuration = c;
 		};
+		if (RLBool(@"tr", NO))
+			RLTrAuto(trLines, song, by, lang, ^(NSString *source) {
+				autoName = source ? name(source) : nil;
+				if (RLTrPicked(song, by, lang)) return;
+				UIButtonConfiguration *c = weakTr.configuration;
+				c.title = label(nil);
+				weakTr.configuration = c;
+			});
 		trSrc.menu = [UIMenu menuWithChildren:@[ [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
 			RLTrProviders(trLines, song, by, lang, trackId, ^(NSArray<NSArray *> *items) {
 				NSString *picked = RLTrPicked(song, by, lang);
 				NSUInteger keyed = [trLines indexesOfObjectsPassingTest:^BOOL(RLLine *l, NSUInteger i, BOOL *stop) { return l.key.length > 0; }].count;
 				UIAction *a = [UIAction actionWithTitle:autoWord image:nil identifier:nil handler:^(UIAction *x) { useTr(nil); }];
-				a.subtitle = RLL(@"Fills each line from the first provider that has it");
+				a.subtitle = autoName;
 				a.state = picked ? UIMenuElementStateOff : UIMenuElementStateOn;
 				NSMutableArray<UIMenuElement *> *menu = [NSMutableArray arrayWithObject:a];
 				for (NSArray *it in items) {

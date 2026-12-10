@@ -428,6 +428,26 @@ void RLTrProviders(NSArray<RLLine *> *lines, NSString *title, NSString *artist, 
 	});
 }
 
+void RLTrAuto(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, void (^done)(NSString *source)) {
+	RLTrInit();
+	if (!lines.count || !title.length || !artist.length) { done(nil); return; }
+	NSUInteger own = 0;
+	for (RLLine *l in lines) own += [lang isEqualToString:@"en"] && l.tr.count;
+	BOOL ai = [lang isEqualToString:@"ko"] && RLHasEnglish(lines);
+	dispatch_async(gQueue, ^{
+		NSString *best = own ? @"lyrics" : nil;
+		NSUInteger most = own, before = 0;
+		NSMutableArray *chain = [NSMutableArray array];
+		for (NSString *source in RLTrOrder(lang, ai)) {
+			[chain addObject:source];
+			NSUInteger now = RLCount(RLFill(lines, chain, title, artist, lang));
+			if (now - before > most) most = now - before, best = source;
+			before = now;
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{ done(best); });
+	});
+}
+
 void RLTrCompare(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, void (^done)(NSArray<NSArray *> *items)) {
 	RLTrInit();
 	if (!lines.count || !title.length || !artist.length) { done(@[]); return; }

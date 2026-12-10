@@ -36,6 +36,7 @@ NSString *RLTrLabel(NSString *source);
 NSString *RLTrPicked(NSString *title, NSString *artist, NSString *lang);
 void RLTrPick(NSString *title, NSString *artist, NSString *lang, NSString *source);
 void RLTrProviders(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, NSString *trackId, void (^done)(NSArray<NSArray *> *items));
+void RLTrAuto(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, void (^done)(NSString *source));
 BOOL RLTranslateKeep(NSString *title, NSString *artist, NSString *trackId, NSString *dir);
 NSString *RLCacheBase(NSString *key);
 BOOL RLInLang(RLLine *l, NSString *lang);

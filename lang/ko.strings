@@ -336,7 +336,6 @@
 "Artist Logos & Banners" = "아티스트 로고와 배너";
 "Romanize Lyrics" = "로마자 표기";
 "Show Translation" = "번역 표시";
-"Fills each line from the first provider that has it" = "줄마다 먼저 있는 제공자로 채워요";
 "Asked when picked, can take a minute" = "고르면 요청해요, 1분 넘게 걸릴 수 있어요";
 "%ld of %lu lines" = "%2$lu줄 중 %1$ld줄";
 "Translation Provider" = "번역 제공자";

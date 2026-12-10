@@ -374,7 +374,6 @@
 "Matches %ld" = "Matches %ld";
 "%lu lines" = "%lu lines";
 "Lyrics Provider" = "Lyrics Provider";
-"Fills each line from the first provider that has it" = "Fills each line from the first provider that has it";
 "Asked when picked, can take a minute" = "Asked when picked, can take a minute";
 "%ld of %lu lines" = "%ld of %lu lines";
 "Translation Provider" = "Translation Provider";
