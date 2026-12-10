@@ -18,6 +18,8 @@ static NSString *const kHandled = @"tt.offline.handled";
 static NSString *const kV1 = @"tt.offline.v1";
 static NSString *const kModePrefix = @"tt.offline.mode.";
 static NSString *const kNames = @"tt.offline.names";
+static NSString *const kInstall = @"tt.offline.installation";
+static NSString *gAuth;
 static NSMutableDictionary<NSString *, NSString *> *gTrackCollection;
 static NSMutableSet<NSString *> *gWriting;
 static NSMutableDictionary<NSString *, NSArray<NSURL *> *> *gDirect;
@@ -356,6 +358,26 @@ static void OFToken(void (^done)(NSString *token)) {
 	token ? token(done) : done(nil);
 }
 
+static void OFDrop(NSString *key) {
+	NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+	NSString *full = [kModePrefix stringByAppendingString:key], *install = [d stringForKey:kInstall], *auth;
+	@synchronized (kInstall) { auth = gAuth; }
+	NSRange colon = [key rangeOfString:@":"];
+	if (!install.length || !auth || colon.location == NSNotFound) return OFLog(@"remove %@: no installation or login seen yet", key);
+	id mode = [d objectForKey:full];
+	NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:[NSString stringWithFormat:@"https://openapi.tidal.com/v2/installations/%@/relationships/offlineInventory", install]]];
+	r.HTTPMethod = @"DELETE";
+	[r setValue:auth forHTTPHeaderField:@"Authorization"];
+	[r setValue:@"application/vnd.api+json" forHTTPHeaderField:@"Content-Type"];
+	r.HTTPBody = [NSJSONSerialization dataWithJSONObject:@{ @"data": @[ @{ @"id": [key substringFromIndex:NSMaxRange(colon)], @"type": [key substringToIndex:colon.location] } ] } options:0 error:nil];
+	[d removeObjectForKey:full];
+	[[OFSession() dataTaskWithRequest:r completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+		NSInteger st = ((NSHTTPURLResponse *)OFAs(resp, NSHTTPURLResponse.class)).statusCode;
+		OFLog(@"remove %@ from settings: %ld %@", key, (long)st, err ?: @"");
+		if (st / 100 != 2 && mode && ![d objectForKey:full]) [d setObject:mode forKey:full];
+	}] resume];
+}
+
 @interface OFSettings : NSObject
 @end
 @implementation OFSettings
@@ -373,8 +395,10 @@ static void OFToken(void (^done)(NSString *token)) {
 		NSString *key = [full substringFromIndex:kModePrefix.length], *kind = kinds[[key componentsSeparatedByString:@":"].firstObject];
 		UIImage *art;
 		if (!OFStored(store, key, &art)) continue;
-		[items addObject:@{ @"type": @"choice", @"key": full, @"default": @NO, @"title": names[key] ?: kind ?: key, @"detail": kind ?: key,
-			                @"image": art ?: [UIImage systemImageNamed:@"music.note.list"], @"options": @[ @[ @YES, @"v1", OFL(@"Needs the secondary login") ], @[ @NO, @"v2" ] ] }];
+		NSMutableDictionary *item = [@{ @"type": @"choice", @"key": full, @"default": @NO, @"title": names[key] ?: kind ?: key, @"detail": kind ?: key,
+			                @"image": art ?: [UIImage systemImageNamed:@"music.note.list"], @"options": @[ @[ @YES, @"v1", OFL(@"Needs the secondary login") ], @[ @NO, @"v2" ] ] } mutableCopy];
+		if (![key hasPrefix:@"userCollectionTracks:"]) item[@"remove"] = @[ OFL(@"Remove Download"), ^{ OFDrop(key); } ];
+		[items addObject:item];
 	}
 	sqlite3_close(store);
 	[items sortUsingDescriptors:@[ [NSSortDescriptor sortDescriptorWithKey:@"title" ascending:YES selector:@selector(localizedStandardCompare:)] ]];
@@ -407,6 +431,12 @@ static void OFToken(void (^done)(NSString *token)) {
 }
 
 + (BOOL)canInitWithRequest:(NSURLRequest *)r {
+	NSString *auth = [r.URL.host isEqualToString:@"openapi.tidal.com"] ? [r valueForHTTPHeaderField:@"Authorization"] : nil;
+	if (auth) @synchronized (kInstall) { gAuth = auth; }
+	if (OFTasksRequest(r))
+		for (NSURLQueryItem *q in [NSURLComponents componentsWithURL:r.URL resolvingAgainstBaseURL:NO].queryItems)
+			if ([q.name isEqualToString:@"filter[installation.id]"] && q.value.length && ![q.value isEqual:[NSUserDefaults.standardUserDefaults stringForKey:kInstall]])
+				[NSUserDefaults.standardUserDefaults setObject:q.value forKey:kInstall];
 	if ([NSURLProtocol propertyForKey:kHandled inRequest:r]) return NO;
 	NSString *track = OFManifestTrack(r);
 	return OFInventory(r) || OFTasksRequest(r) || (track && OFUseV1(track));

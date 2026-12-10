@@ -894,6 +894,15 @@ static NSString *TTString(id textOrBlock) {
 		bc.contentInsets = NSDirectionalEdgeInsetsMake(6, 6, 6, 0);
 		UIButton *b = [UIButton buttonWithConfiguration:bc primaryAction:nil];
 		b.menu = [UIMenu menuWithChildren:actions];
+		NSArray *remove = item[@"remove"];
+		if (remove) {
+			UIAction *r = [UIAction actionWithTitle:remove[0] image:[UIImage systemImageNamed:@"trash"] identifier:nil handler:^(UIAction *a) {
+				((void (^)(void))remove[1])();
+				[ws refreshSoon];
+			}];
+			r.attributes = UIMenuElementAttributesDestructive;
+			b.menu = [UIMenu menuWithChildren:@[ [UIMenu menuWithTitle:@"" image:nil identifier:nil options:UIMenuOptionsDisplayInline children:actions], r ]];
+		}
 		b.showsMenuAsPrimaryAction = YES;
 		b.changesSelectionAsPrimaryAction = YES;
 		b.enabled = on;
