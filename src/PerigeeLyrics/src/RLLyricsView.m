@@ -702,6 +702,12 @@ static double RLSmooth(double p) {
 @implementation RLSettingsViewController {
 	UIStackView *_stack;
 	UILabel *_offsetLabel;
+	BOOL _stale;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+	[super viewWillAppear:animated];
+	if (_stale) _stale = NO, [self build];
 }
 
 - (void)viewDidLoad {
@@ -843,6 +849,17 @@ static double RLSmooth(double p) {
 		}] ]];
 		trSrc.showsMenuAsPrimaryAction = YES;
 		[self row:RLL(@"Translation Provider") control:trSrc];
+	}
+	if (song && by && now) {
+		UIButtonConfiguration *cmp = [UIButtonConfiguration grayButtonConfiguration];
+		cmp.image = [UIImage systemImageNamed:@"chevron.right"];
+		__weak typeof(self) weakCmp = self;
+		[self row:RLL(@"Compare Providers") control:[UIButton buttonWithConfiguration:cmp primaryAction:[UIAction actionWithHandler:^(UIAction *a) {
+			RLSettingsViewController *s = weakCmp;
+			UISheetPresentationController *sheet = s.navigationController.sheetPresentationController;
+			[sheet animateChanges:^{ sheet.selectedDetentIdentifier = UISheetPresentationControllerDetentIdentifierLarge; }];
+			[s.navigationController pushViewController:RLComparePage(^{ RLSettingsViewController *t = weakCmp; if (t) t->_stale = YES; }) animated:YES];
+		}]]];
 	}
 	UISegmentedControl *trPos = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Below"), RLL(@"Above") ]];
 	trPos.selectedSegmentIndex = RLNum(@"trPos", 0) > 0;

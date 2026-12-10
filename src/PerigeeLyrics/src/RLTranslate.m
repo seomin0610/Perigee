@@ -428,6 +428,28 @@ void RLTrProviders(NSArray<RLLine *> *lines, NSString *title, NSString *artist, 
 	});
 }
 
+void RLTrCompare(NSArray<RLLine *> *lines, NSString *title, NSString *artist, NSString *lang, void (^done)(NSArray<NSArray *> *items)) {
+	RLTrInit();
+	if (!lines.count || !title.length || !artist.length) { done(@[]); return; }
+	NSMutableArray *own = [NSMutableArray array];
+	NSUInteger n = 0;
+	for (RLLine *l in lines) {
+		NSString *t = [lang isEqualToString:@"en"] && l.tr.count ? [[l.tr valueForKey:@"text"] componentsJoinedByString:@""] : nil;
+		[own addObject:t ?: NSNull.null];
+		n += t != nil;
+	}
+	BOOL ai = [lang isEqualToString:@"ko"] && RLHasEnglish(lines);
+	dispatch_async(gQueue, ^{
+		NSMutableArray *items = [NSMutableArray array];
+		if (n) [items addObject:@[ RLSourceName(lines) ?: RLL(@"Lyrics"), own ]];
+		for (NSString *source in RLTrOrder(lang, ai)) {
+			NSArray *found = RLFill(lines, @[ source ], title, artist, lang);
+			if (RLCount(found)) [items addObject:@[ RLTrLabel(source), found ]];
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{ done(items); });
+	});
+}
+
 BOOL RLTranslateKeep(NSString *title, NSString *artist, NSString *trackId, NSString *dir) {
 	RLTrInit();
 	if (!title.length || !artist.length) return YES;

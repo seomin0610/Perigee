@@ -600,3 +600,27 @@ void RLProviders(NSString *title, NSString *artist, void (^done)(NSArray<NSStrin
 		dispatch_async(dispatch_get_main_queue(), ^{ done(sources, autoSource); });
 	});
 }
+
+void RLCompareLyrics(NSString *title, NSString *artist, void (^done)(NSArray<NSDictionary *> *items)) {
+	if (!gFetchQ || !title || !artist) { done(@[]); return; }
+	NSString *key = RLFetchKey(title, artist);
+	dispatch_async(gFetchQ, ^{
+		RLJob *j = gJobs[key] ?: [gLyricsCache objectForKey:key];
+		if (!j && (j = RLFromDisk(RLDiskPath(key), RLBool(@"romanize", NO)))) [gLyricsCache setObject:j forKey:key];
+		NSMutableDictionary<NSString *, NSNumber *> *ranks = [NSMutableDictionary dictionary];
+		NSMutableArray<NSDictionary *> *items = [NSMutableArray array];
+		for (RLJob *x in j.seen) ranks[x.source] = @(RLRank(x, j.seen, nil));
+		for (RLJob *x in [j.seen sortedArrayUsingComparator:^NSComparisonResult(RLJob *a, RLJob *b) { return [ranks[b.source] compare:ranks[a.source]]; }]) {
+			NSMutableArray *tags = [NSMutableArray arrayWithObject:@[ RLL(@"Unsynced"), RLL(@"Line sync"), RLL(@"Evenly split"), RLL(@"Word sync") ][x.timing + 1]];
+			if (!(x.extras & 4)) [tags addObject:RLL(@"Censored")];
+			if (x.extras & 2) [tags addObject:RLL(@"Duet")];
+			if (x.extras & 1) [tags addObject:RLL(@"Background vocals")];
+			if (x.shifted) [tags addObject:RLL(@"Timing off")];
+			if (x.minority) [tags addObject:RLL(@"Different script")];
+			if (x.agree) [tags addObject:[NSString stringWithFormat:RLL(@"Matches %ld"), (long)x.agree]];
+			[tags addObject:[NSString stringWithFormat:RLL(@"%lu lines"), (unsigned long)x.lines.count]];
+			[items addObject:@{ @"source": x.source, @"label": RLSourceLabel(x.source), @"lines": x.lines, @"tags": tags }];
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{ done(items); });
+	});
+}
