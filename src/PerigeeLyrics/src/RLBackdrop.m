@@ -114,7 +114,7 @@ static void RLKawase(const float *src, float *dst, int k) {
 	CADisplayLink *_link;
 	UIImage *_cover;
 	NSUInteger _coverToken;
-	BOOL _dirty, _locked;
+	BOOL _dirty, _locked, _busy;
 }
 
 + (Class)layerClass { return CAMetalLayer.class; }
@@ -257,31 +257,46 @@ static float RLDarkenFor(float luminance) {
 	// after a replay the warp follows the song position, not the frame clock, so every take is identical
 	_time = _locked ? (target ? (float)MAX(0, [RLStore.shared now]) * 1.75f : _time) : _time + dt * 1.75f * _speedFactor;
 	float blend = MIN(1, (now - _transitionStart) / 1.0);
-	if ((_locked ? _time == prev : _speedFactor == 0) && blend >= 1 && !_dirty) return;
+	if (((_locked ? _time == prev : _speedFactor == 0) && blend >= 1 && !_dirty) || _busy) return;
 	_dirty = NO;
 
 	CAMetalLayer *layer = (CAMetalLayer *)self.layer;
 	if (layer.drawableSize.width < 1) return;
-	id<CAMetalDrawable> drawable = [layer nextDrawable];
-	if (!drawable) return;
 	RLUniforms u = { { (float)layer.drawableSize.width, (float)layer.drawableSize.height }, _time, blend,
 	                 1.0f, 1.25f, 0.015f, 1.0f, 0.75f * (_prevDarken + (_nextDarken - _prevDarken) * blend), 1.25f };
-	MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
-	pass.colorAttachments[0].texture = drawable.texture;
-	pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
-	pass.colorAttachments[0].storeAction = MTLStoreActionStore;
-	id<MTLCommandBuffer> cb = [_queue commandBuffer];
-	id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
-	[enc setRenderPipelineState:_pipeline];
-	[enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
-	[enc setFragmentTexture:_texA atIndex:0];
-	[enc setFragmentTexture:_texB atIndex:1];
-	[enc setFragmentSamplerState:_sampler atIndex:0];
-	[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-	[enc endEncoding];
-	[cb presentDrawable:drawable];
-	[cb commit];
-	_hasFrame = YES;
+	id<MTLCommandQueue> queue = _queue;
+	id<MTLRenderPipelineState> pipeline = _pipeline;
+	id<MTLSamplerState> sampler = _sampler;
+	id<MTLTexture> texA = _texA, texB = _texB;
+	static dispatch_queue_t renderQ;
+	if (!renderQ) renderQ = dispatch_queue_create("rl.backdrop", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
+	_busy = YES;
+	dispatch_async(renderQ, ^{
+		id<CAMetalDrawable> drawable = [layer nextDrawable];
+		if (drawable) {
+			RLUniforms uu = u;
+			MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
+			pass.colorAttachments[0].texture = drawable.texture;
+			pass.colorAttachments[0].loadAction = MTLLoadActionDontCare;
+			pass.colorAttachments[0].storeAction = MTLStoreActionStore;
+			id<MTLCommandBuffer> cb = [queue commandBuffer];
+			id<MTLRenderCommandEncoder> enc = [cb renderCommandEncoderWithDescriptor:pass];
+			[enc setRenderPipelineState:pipeline];
+			[enc setFragmentBytes:&uu length:sizeof(uu) atIndex:0];
+			[enc setFragmentTexture:texA atIndex:0];
+			[enc setFragmentTexture:texB atIndex:1];
+			[enc setFragmentSamplerState:sampler atIndex:0];
+			[enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+			[enc endEncoding];
+			[cb presentDrawable:drawable];
+			[cb commit];
+		}
+		dispatch_async(dispatch_get_main_queue(), ^{
+			self->_busy = NO;
+			if (drawable) self->_hasFrame = YES;
+			else self->_dirty = YES;
+		});
+	});
 }
 
 - (void)restart {

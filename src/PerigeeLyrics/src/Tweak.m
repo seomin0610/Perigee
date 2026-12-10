@@ -202,6 +202,7 @@ static void RLOfflineButton(NSString *title, NSString *artist, double duration);
 	self.status = lines ? RLStatusOK : RLStatusMissing;
 	RLLog(@"%lu lines for %@ — %@ (%@)", (unsigned long)lines.count, self.title, self.artist, RLSourceName(lines));
 	[gLyricsView reload];
+	if (!gLyricsView) gLyricsView = RLLyricsPrebuild();
 	RLSync();
 	[self translate];
 }

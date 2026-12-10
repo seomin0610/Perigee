@@ -162,6 +162,7 @@ UIView *RLPlayerView(void);
 void RLCanvasSync(RLBackdrop *backdrop, UIView *player, BOOL lyrics);
 
 void RLOpenSettings(UIViewController *from);
+RLLyricsView *RLLyricsPrebuild(void);
 void RLSettingsChanged(NSString *key);
 @class UIFont;
 typedef NS_ENUM(NSInteger, RLFontRole) { RLFontMain, RLFontBg, RLFontTr, RLFontCredit };

@@ -163,6 +163,10 @@ static void RLPlace(RLPiece *p, CGFloat dx, CGFloat dy, CGFloat sc, CGFloat glow
 	CGFloat _em, _ay;
 	NSUInteger _gen;
 	BOOL _drawn;
+	NSDictionary *_attrs;
+	UIView *_box;
+	CGFloat _y0, _width, _rowH, _lineH, _blur;
+	NSArray<NSArray<RLSlot *> *> *_moving;
 }
 
 static NSMutableArray<RLSlot *> *RLMeasure(NSArray<RLSyl *> *syls, NSDictionary *attrs, CGFloat width, NSSet<RLSyl *> *letters) {
@@ -193,12 +197,6 @@ static NSMutableArray<RLSlot *> *RLMeasure(NSArray<RLSyl *> *syls, NSDictionary 
 		s->a0 = w > 0 ? (x0 - base) / w : 0;
 		s->a1 = w > 0 ? (x1 - base) / w : 1;
 		s->inkR = s->textWidth;
-		if (s->text.length) {
-			CTLineRef one = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:s->text attributes:attrs]);
-			CGRect ink = CTLineGetBoundsWithOptions(one, kCTLineBoundsUseGlyphPathBounds);
-			CFRelease(one);
-			if (!CGRectIsEmpty(ink)) s->inkL = MIN(0, floor(CGRectGetMinX(ink))), s->inkR = MAX(s->textWidth, ceil(CGRectGetMaxX(ink)));
-		}
 		[slots addObject:s];
 	};
 	[syls enumerateObjectsUsingBlock:^(RLSyl *syl, NSUInteger i, BOOL *stop) {
@@ -218,6 +216,14 @@ static NSMutableArray<RLSlot *> *RLMeasure(NSArray<RLSyl *> *syls, NSDictionary 
 	}];
 	CFRelease(line);
 	return slots;
+}
+
+static void RLInk(RLSlot *s, NSDictionary *attrs) {
+	if (!s->text.length) return;
+	CTLineRef one = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)[[NSAttributedString alloc] initWithString:s->text attributes:attrs]);
+	CGRect ink = CTLineGetBoundsWithOptions(one, kCTLineBoundsUseGlyphPathBounds);
+	CFRelease(one);
+	if (!CGRectIsEmpty(ink)) s->inkL = MIN(0, floor(CGRectGetMinX(ink))), s->inkR = MAX(s->textWidth, ceil(CGRectGetMaxX(ink)));
 }
 
 static CGFloat RLWordWidth(NSArray<RLSlot *> *word) {
@@ -314,19 +320,25 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 	_glow.layer.shadowColor = UIColor.whiteColor.CGColor;
 	_glow.layer.shadowOffset = CGSizeZero;
 	_glow.layer.shadowRadius = font.pointSize * 0.3;
+	_attrs = attrs, _box = box, _y0 = y0, _width = width, _rowH = rowH, _lineH = lineH, _moving = moving;
+	[box addSubview:_glow];
+	return self;
+}
+
+- (void)build {
 	RLTextView *(^text)(NSArray<RLSlot *> *, CGFloat, CGRect) = ^(NSArray<RLSlot *> *slots, CGFloat alpha, CGRect r) {
-		RLTextView *v = [[RLTextView alloc] initWithFrame:CGRectOffset(r, 0, y0)];
+		RLTextView *v = [[RLTextView alloc] initWithFrame:CGRectOffset(r, 0, self->_y0)];
 		v.opaque = NO;
 		v.backgroundColor = UIColor.clearColor;
 		v.userInteractionEnabled = NO;
 		v.slots = slots;
 		v.origin = r.origin;
-		NSMutableDictionary *a = [attrs mutableCopy];
+		NSMutableDictionary *a = [self->_attrs mutableCopy];
 		a[NSForegroundColorAttributeName] = [UIColor colorWithWhite:1 alpha:alpha];
 		v.attrs = a;
 		return v;
 	};
-	CGFloat pad = ceil(0.25 * font.pointSize), spad = ceil(0.7 * font.pointSize);
+	CGFloat pad = ceil(0.25 * _em), spad = ceil(0.7 * _em), rowH = _rowH, lineH = _lineH, y = _height;
 	NSMutableArray<RLPiece *> *pieces = [NSMutableArray array];
 	RLPiece *(^piece)(NSArray<RLSlot *> *, CGRect, BOOL) = ^RLPiece *(NSArray<RLSlot *> *slots, CGRect r, BOOL shine) {
 		RLPiece *p = [RLPiece new];
@@ -338,6 +350,7 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 		mask.frame = p->hi.bounds;
 		for (NSUInteger j = 0; j < slots.count; j++) {
 			RLSlot *s = slots[j];
+			RLInk(s, self->_attrs);
 			BOOL openL = j == 0 || slots[j - 1]->advance > slots[j - 1]->textWidth + 0.5 || slots[j - 1]->rect.origin.y != s->rect.origin.y;
 			BOOL openR = j + 1 == slots.count || s->advance > s->textWidth + 0.5 || slots[j + 1]->rect.origin.y != s->rect.origin.y;
 			CGFloat l = openL ? s->inkL : 0, w = (openR ? s->inkR : s->textWidth) - l;
@@ -346,26 +359,27 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 			s->wipe.startPoint = CGPointMake(0, 0.5);
 			s->wipe.endPoint = CGPointMake(1, 0.5);
 			s->wipe.colors = @[ (id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor ];
-			RLSetWipe(s, 0);
-			s->wipe.opacity = 0;
+			RLSetWipe(s, s->p);
+			s->wipe.opacity = s->o;
 			[mask addSublayer:s->wipe];
 		}
 		p->hi.layer.mask = mask;
-		[box addSubview:p->base];
+		p->base.blur = p->hi.blur = self->_blur;
+		[self->_box insertSubview:p->base belowSubview:self->_glow];
 		[self->_glow addSubview:p->hi];
 		if (shine) {
 			p->shine = text(slots, 1, CGRectInset(r, pad - spad, pad - spad));
-			p->shine.blur = 0.3 * font.pointSize;
+			p->shine.blur = 0.3 * self->_em;
 			p->shine.alpha = 0;
 		}
 		[pieces addObject:p];
 		return p;
 	};
-	if (!motion.count) piece(_slots, CGRectMake(-kPad, -kPad, width + 2 * kPad, y + 2 * kPad), NO);
-	for (NSUInteger i = 0; i < motion.count; i++) {
-		RLMotion *m = motion[i];
+	if (!_motion.count) piece(_slots, CGRectMake(-kPad, -kPad, _width + 2 * kPad, y + 2 * kPad), NO);
+	for (NSUInteger i = 0; i < _motion.count; i++) {
+		RLMotion *m = _motion[i];
 		NSMutableArray<RLPiece *> *mine = [NSMutableArray array];
-		for (id part in m->glyph ? (NSArray *)moving[i] : (NSArray *)@[ moving[i] ]) {
+		for (id part in m->glyph ? (NSArray *)_moving[i] : (NSArray *)@[ _moving[i] ]) {
 			NSArray<RLSlot *> *slots = [part isKindOfClass:NSArray.class] ? part : @[ part ];
 			CGRect bb = CGRectNull;
 			for (RLSlot *s in slots) bb = CGRectUnion(bb, s->rect);
@@ -374,21 +388,19 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 		m->pieces = mine;
 	}
 	_pieces = pieces;
-	[box addSubview:_glow];
 	for (RLPiece *p in pieces)
-		if (p->shine) [box addSubview:p->shine];
-	_drawn = YES;
-	[self setDrawn:NO];
-	return self;
+		if (p->shine) [_box insertSubview:p->shine aboveSubview:_glow];
 }
 
 - (void)setBlur:(CGFloat)blur {
+	_blur = blur;
 	for (RLPiece *p in _pieces) p->base.blur = p->hi.blur = blur;
 }
 
 - (void)setDrawn:(BOOL)drawn {
 	if (drawn == _drawn) return;
 	_drawn = drawn;
+	if (drawn && !_pieces) [self build];
 	for (RLPiece *p in _pieces)
 		for (RLTextView *v in p->shine ? @[ p->base, p->hi, p->shine ] : @[ p->base, p->hi ]) {
 			v.hidden = !drawn;
@@ -1095,9 +1107,11 @@ static RLLyricsView *gCache;
 	CGFloat size = 0, margin = 0;
 	if (!v->_measured && RLMeasureNative(tidal, &size, &margin)) {
 		v->_measured = YES;
+		if (fabs(size - v->_nativeSize) > 0.5 || fabs(margin - v->_nativeMargin) > 0.5) v->_builtSize = CGSizeZero;
 		v->_nativeSize = size;
 		v->_nativeMargin = margin;
-		v->_builtSize = CGSizeZero;
+		RLSet(@"nativeSize", @(size));
+		RLSet(@"nativeMargin", @(margin));
 	}
 	if (!v->_nativeSize) v->_nativeSize = 28, v->_nativeMargin = 24;
 	v->_focus = -2;
@@ -1109,6 +1123,17 @@ static RLLyricsView *gCache;
 	v->_insets = tidal.adjustedContentInset;
 	[tidal.superview insertSubview:v aboveSubview:tidal];
 	tidal.alpha = 0;
+	[v reload];
+	return v;
+}
+
+RLLyricsView *RLLyricsPrebuild(void) {
+	double size = RLNum(@"nativeSize", 0);
+	if (gCache || size <= 0) return gCache;
+	RLLyricsView *v = [[RLLyricsView alloc] initWithFrame:UIScreen.mainScreen.bounds];
+	v->_nativeSize = size;
+	v->_nativeMargin = RLNum(@"nativeMargin", 24);
+	gCache = v;
 	[v reload];
 	return v;
 }
@@ -1254,7 +1279,6 @@ static void RLControlsTop(CALayer *layer, CALayer *root, id skip, CGFloat h, CGF
 		for (RLLine *line in _lines) {
 			RLLineView *lv = [[RLLineView alloc] initWithLine:line width:width size:size];
 			lv.layer.position = CGPointMake(line.right ? margin + width : margin, 0);
-			[_scroll addSubview:lv];
 			[_lineViews addObject:lv];
 		}
 		_dots = [[RLDotsView alloc] initWithSize:size];
@@ -1472,7 +1496,12 @@ static void RLControlsTop(CALayer *layer, CALayer *root, id skip, CGFloat h, CGF
 	}
 
 	CGFloat y = _scroll.contentOffset.y, h = _scroll.bounds.size.height;
-	for (RLLineView *lv in _lineViews) [lv setDrawn:lv.top + lv.height >= y - h && lv.top <= y + 2 * h];
+	for (RLLineView *lv in _lineViews) {
+		BOOL near = lv.top + lv.height >= y - h && lv.top <= y + 2 * h;
+		if (near && !lv.superview) [_scroll insertSubview:lv atIndex:0];
+		else if (!near && lv.superview) [lv removeFromSuperview];
+		[lv setDrawn:near];
+	}
 
 	NSInteger focus = brk >= 0 ? brk : active.count ? (NSInteger)active.firstIndex : last;
 	if (_lastUserScroll > 0 && !_dragging && !_unsynced && now - _lastUserScroll > 3) { _lastUserScroll = 0; _focus = -3; }
