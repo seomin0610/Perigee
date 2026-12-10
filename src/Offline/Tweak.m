@@ -18,8 +18,8 @@ static NSString *const kHandled = @"tt.offline.handled";
 static NSString *const kV1 = @"tt.offline.v1";
 static NSString *const kModePrefix = @"tt.offline.mode.";
 static NSString *const kNames = @"tt.offline.names";
-static NSString *const kKnown = @"tt.offline.files";
 static NSMutableDictionary<NSString *, NSString *> *gTrackCollection;
+static NSMutableSet<NSString *> *gWriting;
 static NSMutableDictionary<NSString *, NSArray<NSURL *> *> *gDirect;
 static char kJob;
 
@@ -132,44 +132,41 @@ static NSSet<NSString *> *OFStoreFiles(void) {
 	while ((rc = sqlite3_step(st)) == SQLITE_ROW) {
 		NSData *b = [NSData dataWithBytes:sqlite3_column_blob(st, 0) length:sqlite3_column_bytes(st, 0)];
 		NSString *name = [[NSURL resourceValuesForKeys:@[ NSURLPathKey ] fromBookmarkData:b][NSURLPathKey] lastPathComponent];
-		if (name) [files addObject:name];
+		if (!name) {
+			rc = SQLITE_ERROR;
+			break;
+		}
+		[files addObject:name];
 	}
 	sqlite3_finalize(st);
 	sqlite3_close(h);
 	return rc == SQLITE_DONE ? files : nil;
 }
 
-static void OFSnapshot(void) {
-	@synchronized (kKnown) {
-		NSSet *live = OFStoreFiles();
-		NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-		if (live) [d setObject:[live setByAddingObjectsFromArray:[d stringArrayForKey:kKnown] ?: @[]].allObjects forKey:kKnown];
-	}
-}
-
+// Offliner adds the row minutes after handoff: without the 10 min grace a fresh download gets deleted
 static void OFCleanup(void) {
-	@synchronized (kKnown) {
+	@synchronized (gWriting) {
 		NSSet *live = OFStoreFiles();
 		if (!live) return OFLog(@"cleanup: can't read store");
-		NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
-		NSUInteger gone = 0, removed = 0;
-		for (NSString *f in [d stringArrayForKey:kKnown])
-			if (![live containsObject:f]) {
-				gone++;
-				removed += [NSFileManager.defaultManager removeItemAtPath:[OFFolder() stringByAppendingPathComponent:f] error:nil];
-			}
-		[d setObject:live.allObjects forKey:kKnown];
-		OFLog(@"cleanup: removed %lu of %lu, store %lu, folder %lu", (unsigned long)removed, (unsigned long)gone, (unsigned long)live.count,
-		      (unsigned long)[NSFileManager.defaultManager contentsOfDirectoryAtPath:OFFolder() error:nil].count);
+		NSFileManager *fm = NSFileManager.defaultManager;
+		NSArray *all = [fm contentsOfDirectoryAtPath:OFFolder() error:nil];
+		NSUInteger removed = 0;
+		for (NSString *f in all) {
+			NSString *p = [OFFolder() stringByAppendingPathComponent:f];
+			NSDictionary *a = [fm attributesOfItemAtPath:p error:nil];
+			if ([live containsObject:f] || [gWriting containsObject:f] || ![a.fileType isEqual:NSFileTypeRegular] || -a.fileModificationDate.timeIntervalSinceNow < 600) continue;
+			removed += [fm removeItemAtPath:p error:nil];
+		}
+		OFLog(@"cleanup: removed %lu, store %lu, folder %lu", (unsigned long)removed, (unsigned long)live.count, (unsigned long)all.count);
 	}
 }
 
 static void OFCleanupSoon(void) {
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ OFCleanup(); });
+	for (NSNumber *s in @[ @5, @60 ])
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, s.intValue * NSEC_PER_SEC), dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ OFCleanup(); });
 }
 
 static void OFLearnTasks(NSData *data) {
-	OFSnapshot();
 	NSDictionary *doc = OFAs(data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil, NSDictionary.class);
 	NSMutableDictionary *seen = [NSMutableDictionary dictionary];
 	for (NSDictionary *inc in OFAs(doc[@"included"], NSArray.class)) {
@@ -434,7 +431,6 @@ static void OFToken(void (^done)(NSString *token)) {
 	if (OFTasksRequest(req)) return [self send:req];
 	req.HTTPBody = OFBody(self.request);
 	NSString *key = _key = OFInventoryKey(req.HTTPBody);
-	if (OFRemove(req)) OFSnapshot();
 	if (!OFHasCore() && !OFRemove(req)) OFNoCoreNotice();
 	if (OFRemove(req) || OFMode(key) || !OFHasCore()) return [self send:req];
 	OFAsk(^(BOOL v1) {
@@ -550,6 +546,7 @@ static void OFDownload(AVAssetDownloadTask *t) {
 	id<AVAssetDownloadDelegate> d = (id<AVAssetDownloadDelegate>)s.delegate;
 	NSOperationQueue *q = s.delegateQueue;
 	NSURL *dest = OFDestination(parts.count > 1 ? @"m4a" : parts[0].pathExtension);
+	@synchronized (gWriting) { [gWriting addObject:dest.lastPathComponent]; }
 	void (^finish)(NSError *) = ^(NSError *err) {
 		if (err) [NSFileManager.defaultManager removeItemAtURL:dest error:nil];
 		OFLog(@"direct download %@ (%lu parts): %@", t.taskDescription, (unsigned long)parts.count, err ?: dest.lastPathComponent);
@@ -559,6 +556,7 @@ static void OFDownload(AVAssetDownloadTask *t) {
 			if ([d respondsToSelector:@selector(URLSession:task:didCompleteWithError:)]) [d URLSession:s task:t didCompleteWithError:err];
 			t.taskDescription = nil;
 			[t cancel];
+			@synchronized (gWriting) { [gWriting removeObject:dest.lastPathComponent]; }
 		}];
 	};
 	void (^progress)(double) = ^(double p) { [q addOperationWithBlock:^{ OFReport(d, s, t, p); }]; };
@@ -626,6 +624,8 @@ __attribute__((constructor)) static void OFInit(void) {
 	if (NSClassFromString(@"TTCore") && ![NSUserDefaults.standardUserDefaults boolForKey:@"tt.TidalOffline.enabled"]) { OFLog(@"turned off in TidalCore's settings"); return; }
 	gDirect = [NSMutableDictionary dictionary];
 	gTrackCollection = [NSMutableDictionary dictionary];
+	gWriting = [NSMutableSet set];
+	[NSUserDefaults.standardUserDefaults removeObjectForKey:@"tt.offline.files"];
 	OFCleanupSoon();
 	[NSURLProtocol registerClass:OFProtocol.class];
 	Class cfg = object_getClass(NSURLSessionConfiguration.defaultSessionConfiguration);
