@@ -219,6 +219,28 @@ NSData *RLMxmGet(NSString *title, NSString *artist, NSString *isrc, double durat
 	return nil;
 }
 
+NSString *RLMxmSpotifyId(NSString *title, NSString *artist, NSString *isrc, double duration, BOOL *answered) {
+	NSString *token;
+	for (int attempt = 0; attempt < 2; attempt++) {
+		token = RLMxmToken(token);
+		if (!token) break;
+		NSMutableDictionary *q = [@{ @"usertoken": token, @"q_track": title, @"q_artist": artist } mutableCopy];
+		if (duration > 0) q[@"q_duration"] = @(llround(duration)).stringValue;
+		if (isrc.length) q[@"track_isrc"] = isrc;
+		NSInteger st;
+		NSDictionary *track = RLAs(RLMxm(@"matcher.track.get", RLQuery(q), &st)[@"track"], NSDictionary.class);
+		if (st == 401) continue;
+		if (st != 200 && st != 404) break;
+		double len = RLNumOf(track[@"track_length"]);
+		BOOL same = (isrc.length && [RLAs(track[@"track_isrc"], NSString.class) isEqualToString:isrc]) ||
+		            ([RLLineKey(RLAs(track[@"track_name"], NSString.class) ?: @"") isEqualToString:RLLineKey(title)] && (duration <= 0 || len <= 0 || fabs(len - duration) <= 2));
+		NSString *sid = same ? RLAs(track[@"track_spotify_id"], NSString.class) ?: RLAs([RLAs(track[@"commontrack_spotify_ids"], NSArray.class) firstObject], NSString.class) : nil;
+		return sid.length ? sid : nil;
+	}
+	*answered = NO;
+	return nil;
+}
+
 NSData *RLLrclibGet(NSString *title, NSString *artist, double duration) {
 	if (duration <= 0) return nil;
 	NSData *d;
@@ -423,9 +445,23 @@ NSString *RLSpicyKey(void) {
 #endif
 }
 
+static double gSpicyUntil;
+
+static NSInteger RLSpicyCall(NSString *path, NSString *key, NSData **out) {
+	if (CFAbsoluteTimeGetCurrent() < gSpicyUntil) return 0;
+	NSHTTPURLResponse *resp;
+	NSInteger st = RLGetFull([@"https://api.spicylyrics.org/v1/" stringByAppendingString:path], @{ @"Authorization": [@"Bearer " stringByAppendingString:key] }, 8, out, &resp);
+	double wait = st == 429 ? ([resp valueForHTTPHeaderField:@"Retry-After"].doubleValue ?: [resp valueForHTTPHeaderField:@"ratelimit-reset"].doubleValue ?: 60) : st == 401 || st == 403 ? 3600 : 0;
+	if (wait > 0) {
+		gSpicyUntil = CFAbsoluteTimeGetCurrent() + wait;
+		RLLog(@"spicy: %ld, pausing %.0f s", (long)st, wait);
+	}
+	return st;
+}
+
 static NSInteger RLSpicyLyrics(NSString *ident, NSString *key, NSData **out) {
 	NSData *d;
-	NSInteger st = RLGet([@"https://api.spicylyrics.org/v1/lyrics/" stringByAppendingString:RLEnc(ident)], @{ @"Authorization": [@"Bearer " stringByAppendingString:key] }, 8, &d);
+	NSInteger st = RLSpicyCall([@"lyrics/" stringByAppendingString:RLEnc(ident)], key, &d);
 	id json = RLJSON(d);
 	NSString *err = RLAs(RLDig(json, @[ @"error" ]), NSString.class) ?: RLAs(RLDig(json, @[ @"Body", @"error" ]), NSString.class);
 	RLLog(@"spicy: %ld %@ %@", (long)st, ident, err ?: RLDig(json, @[ @"Body", @"source" ]) ?: @"");
@@ -436,14 +472,14 @@ static NSInteger RLSpicyLyrics(NSString *ident, NSString *key, NSData **out) {
 
 NSData *RLSpicyGet(NSString *title, NSString *artist, NSString *isrc, double duration) {
 	NSString *key = RLSpicyKey();
-	if (![key hasPrefix:@"sl_pk_"]) return nil;
+	if (![key hasPrefix:@"sl_pk_"] || CFAbsoluteTimeGetCurrent() < gSpicyUntil) return nil;
 	NSData *out;
 	if (isrc.length == 12 && RLSpicyLyrics(isrc, key, &out) == 200) return out;
 
 	NSMutableDictionary *q = [@{ @"title": title, @"artist": artist, @"limit": @"5" } mutableCopy];
 	if (duration > 0) q[@"duration"] = @(llround(duration)).stringValue;
 	NSData *d;
-	RLGet([@"https://api.spicylyrics.org/v1/tracks/search?" stringByAppendingString:RLQuery(q)], @{ @"Authorization": [@"Bearer " stringByAppendingString:key] }, 8, &d);
+	RLSpicyCall([@"tracks/search?" stringByAppendingString:RLQuery(q)], key, &d);
 	NSString *wanted = RLLineKey(title);
 	for (NSDictionary *r in RLAs(RLDig(RLJSON(d), @[ @"Body", @"results" ]), NSArray.class)) {
 		if (!RLAs(r, NSDictionary.class) || ![RLLineKey(RLAs(r[@"title"], NSString.class) ?: @"") isEqualToString:wanted]) continue;

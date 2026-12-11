@@ -3,6 +3,7 @@
 #import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
 #import <NaturalLanguage/NaturalLanguage.h>
+#import <sys/xattr.h>
 
 @implementation RLSyl
 @end
@@ -195,25 +196,29 @@ static NSArray<RLLine *> *RLBrackets(NSArray<RLLine *> *lines) {
 
 #pragma mark - Network
 
-static NSInteger RLSend(NSString *url, NSDictionary *headers, NSData *post, NSTimeInterval timeout, NSData **out) {
+static NSInteger RLSend(NSString *url, NSDictionary *headers, NSData *post, NSTimeInterval timeout, NSData **out, NSHTTPURLResponse **resp) {
 	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:timeout];
 	[headers enumerateKeysAndObjectsUsingBlock:^(NSString *k, NSString *v, BOOL *stop) { [req setValue:v forHTTPHeaderField:k]; }];
 	if (post) req.HTTPMethod = @"POST", req.HTTPBody = post;
 	__block NSInteger status = 0;
 	__block NSData *body;
+	__block NSHTTPURLResponse *http;
 	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
 	[[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
 		status = e ? 0 : ((NSHTTPURLResponse *)r).statusCode;
+		http = [r isKindOfClass:NSHTTPURLResponse.class] ? (NSHTTPURLResponse *)r : nil;
 		body = d;
 		dispatch_semaphore_signal(sem);
 	}] resume];
 	dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
 	if (out) *out = body;
+	if (resp) *resp = http;
 	return status;
 }
 
-NSInteger RLGet(NSString *url, NSDictionary *headers, NSTimeInterval timeout, NSData **out) { return RLSend(url, headers, nil, timeout, out); }
-NSInteger RLPost(NSString *url, NSDictionary *headers, NSData *body, NSTimeInterval timeout, NSData **out) { return RLSend(url, headers, body, timeout, out); }
+NSInteger RLGet(NSString *url, NSDictionary *headers, NSTimeInterval timeout, NSData **out) { return RLSend(url, headers, nil, timeout, out, NULL); }
+NSInteger RLGetFull(NSString *url, NSDictionary *headers, NSTimeInterval timeout, NSData **out, NSHTTPURLResponse **resp) { return RLSend(url, headers, nil, timeout, out, resp); }
+NSInteger RLPost(NSString *url, NSDictionary *headers, NSData *body, NSTimeInterval timeout, NSData **out) { return RLSend(url, headers, body, timeout, out, NULL); }
 
 NSString *RLEnc(NSString *s) {
 	static NSCharacterSet *ok;
@@ -227,6 +232,24 @@ static NSCache *gLyricsCache;
 void RLClearCache(void) { [gLyricsCache removeAllObjects]; }
 
 static const NSUInteger kRLDiskMax = 5000;
+static const NSTimeInterval kRLSpicyKeep = 29 * 86400;
+
+static double RLFetchedAt(NSString *path) {
+	double t = 0;
+	return getxattr(path.fileSystemRepresentation, "rl.fetched", &t, sizeof t, 0, 0) == sizeof t ? t : 0;
+}
+
+static BOOL RLSpicyOld(NSString *path) { return NSDate.date.timeIntervalSince1970 - RLFetchedAt(path) > kRLSpicyKeep; }
+
+static void RLSpicySweep(NSString *dir) {
+	NSDirectoryEnumerator<NSURL *> *e = [NSFileManager.defaultManager enumeratorAtURL:[NSURL fileURLWithPath:dir] includingPropertiesForKeys:@[ NSURLFileSizeKey ] options:0 errorHandler:nil];
+	for (NSURL *u in e) {
+		if (![u.pathExtension isEqualToString:@"spicy"]) continue;
+		NSNumber *size;
+		[u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
+		if (size.longLongValue && RLSpicyOld(u.path)) [NSData.data writeToURL:u atomically:NO];
+	}
+}
 
 void RLPruneDisk(NSString *dir, NSUInteger max) {
 	NSFileManager *fm = NSFileManager.defaultManager;
@@ -244,6 +267,8 @@ static NSString *RLDiskPath(NSString *key) {
 		dir = [NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"RadiantTidal"];
 		[NSFileManager.defaultManager createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
 		RLPruneDisk(dir, kRLDiskMax);
+		RLSpicySweep(dir);
+		RLSpicySweep([NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"PerigeeOffline"]);
 	});
 	NSData *k = [key dataUsingEncoding:NSUTF8StringEncoding];
 	unsigned char h[CC_SHA256_DIGEST_LENGTH];
@@ -415,6 +440,8 @@ static BOOL RLSameWords(NSSet *a, NSSet *b) {
 @property (nonatomic) NSMutableArray<RLJob *> *seen;
 @property (nonatomic) NSSet<NSString *> *grams;
 @property (nonatomic) NSDictionary<NSString *, NSNumber *> *starts;
+@property (nonatomic) NSDate *fetched;
+@property (nonatomic) BOOL stale;
 @end
 @implementation RLJob
 @end
@@ -426,6 +453,7 @@ static RLJob *RLCandidate(NSString *source, NSData *d, BOOL romanize) {
 	c.lines = lines;
 	c.source = source;
 	c.payload = d;
+	c.fetched = NSDate.date;
 	c.timing = RLScore(lines);
 	c.extras = RLExtras(lines);
 	// Musixmatch word timing is often off: its word sync beats line-only sources but loses to any other word source
@@ -484,11 +512,21 @@ static void RLDeliver(NSArray *dones, NSArray *lines) {
 static RLJob *RLFromDisk(NSString *base, BOOL romanize) {
 	RLJob *j = [RLJob new];
 	j.seen = [NSMutableArray array];
+	NSFileManager *fm = NSFileManager.defaultManager;
 	for (NSString *source in kRLSources) {
 		NSString *path = RLDiskFile(base, source);
-		RLJob *c = RLCandidate(source, [NSData dataWithContentsOfFile:path], romanize);
+		NSData *d = [NSData dataWithContentsOfFile:path];
+		if (!d) continue;
+		if ([source isEqualToString:@"spicy"] && (!d.length || RLSpicyOld(path))) {
+			if (d.length) [NSData.data writeToFile:path atomically:NO];
+			j.stale = YES;
+			continue;
+		}
+		RLJob *c = RLCandidate(source, d, romanize);
 		if (!c) continue;
-		[NSFileManager.defaultManager setAttributes:@{ NSFileModificationDate: NSDate.date } ofItemAtPath:path error:nil];
+		double t = RLFetchedAt(path);
+		if (t) c.fetched = [NSDate dateWithTimeIntervalSince1970:t];
+		[fm setAttributes:@{ NSFileModificationDate: NSDate.date } ofItemAtPath:path error:nil];
 		[j.seen addObject:c];
 	}
 	if (!j.seen.count) return nil;
@@ -497,8 +535,13 @@ static RLJob *RLFromDisk(NSString *base, BOOL romanize) {
 }
 
 static void RLDiskWrite(NSString *base, NSArray<RLJob *> *seen) {
-	for (NSString *s in kRLSources) [NSFileManager.defaultManager removeItemAtPath:RLDiskFile(base, s) error:nil];
-	for (RLJob *c in seen) [c.payload writeToFile:RLDiskFile(base, c.source) atomically:YES];
+	NSFileManager *fm = NSFileManager.defaultManager;
+	for (NSString *s in kRLSources) [fm removeItemAtPath:RLDiskFile(base, s) error:nil];
+	for (RLJob *c in seen) {
+		NSString *path = RLDiskFile(base, c.source);
+		double t = c.fetched.timeIntervalSince1970;
+		if ([c.payload writeToFile:path atomically:YES]) setxattr(path.fileSystemRepresentation, "rl.fetched", &t, sizeof t, 0, 0);
+	}
 }
 
 static dispatch_queue_t gFetchQ;
@@ -536,6 +579,18 @@ static void RLFetchIn(NSString *title, NSString *artist, NSString *isrc, double 
 			RLChoose(hit);
 			RLDeliver(@[ done ], hit.lines);
 			if (keep) RLDiskWrite(keep, hit.seen);
+			if (hit.stale) {
+				hit.stale = NO;
+				dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+					RLJob *c = RLCandidate(@"spicy", RLSpicyGet(title, artist, isrc, duration), romanize);
+					if (c) dispatch_async(queue, ^{
+						[hit.seen addObject:c];
+						if (RLChoose(hit)) RLDeliver(@[ done ], hit.lines);
+						RLDiskWrite(base, hit.seen);
+						if (kept) RLDiskWrite(kept, hit.seen);
+					});
+				});
+			}
 			if (settled) settled();
 			return;
 		}

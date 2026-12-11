@@ -26,6 +26,7 @@ static inline void RLSet(NSString *k, id v) { [RLDefaults setObject:v forKey:[@"
 typedef NS_ENUM(NSInteger, RLStatus) { RLStatusIdle, RLStatusLoading, RLStatusOK, RLStatusMissing };
 
 NSInteger RLGet(NSString *url, NSDictionary *headers, NSTimeInterval timeout, NSData **out);
+NSInteger RLGetFull(NSString *url, NSDictionary *headers, NSTimeInterval timeout, NSData **out, NSHTTPURLResponse **resp);
 NSInteger RLPost(NSString *url, NSDictionary *headers, NSData *body, NSTimeInterval timeout, NSData **out);
 NSString *RLEnc(NSString *s);
 void RLPruneDisk(NSString *dir, NSUInteger max);
@@ -82,6 +83,7 @@ NSString *RLMxmToken(NSString *rejected);
 NSData *RLUnisonGet(NSString *title, NSString *artist, double duration);
 NSData *RLBiniGet(NSString *title, NSString *artist, NSString *isrc, double duration);
 NSData *RLMxmGet(NSString *title, NSString *artist, NSString *isrc, double duration);
+NSString *RLMxmSpotifyId(NSString *title, NSString *artist, NSString *isrc, double duration, BOOL *answered);
 NSData *RLSpicyGet(NSString *title, NSString *artist, NSString *isrc, double duration);
 BOOL RLHasDefaultSpicyKey(void);
 NSData *RLLrclibGet(NSString *title, NSString *artist, double duration);

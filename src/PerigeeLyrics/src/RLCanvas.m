@@ -25,25 +25,7 @@ static id RLJSONGet(NSString *url, NSDictionary *headers, BOOL *answered) {
 }
 
 static NSString *RLCanvasLookup(NSString *title, NSString *artist, double duration, NSArray *seen, BOOL *answered) {
-	NSString *key = RLSpicyKey();
-	if (![key hasPrefix:@"sl_pk_"]) return nil;
-	NSMutableString *q = [NSMutableString stringWithFormat:@"title=%@&artist=%@&limit=5", RLEnc(title), RLEnc(artist)];
-	if (duration > 0) [q appendFormat:@"&duration=%lld", llround(duration)];
-	id found = RLJSONGet([@"https://api.spicylyrics.org/v1/tracks/search?" stringByAppendingString:q], @{ @"Authorization": [@"Bearer " stringByAppendingString:key] }, answered);
-	NSArray *results = RLAs(RLAs(RLAs(found, NSDictionary.class)[@"Body"], NSDictionary.class)[@"results"], NSArray.class);
-	NSString *isrc = seen[1], *tid = seen[3];
-	NSDictionary *hit = nil;
-	for (NSDictionary *r in results) {
-		NSDictionary *ids = RLAs(RLAs(r, NSDictionary.class)[@"ids"], NSDictionary.class);
-		if ((isrc.length && [[ids[@"isrc"] description] isEqualToString:isrc]) || (tid.length && [[ids[@"tidal"] description] isEqualToString:tid])) { hit = r; break; }
-	}
-	for (NSDictionary *r in hit ? @[] : results) {
-		if (![RLAs(r, NSDictionary.class)[@"tier"] isEqual:@"exact"]) continue;
-		if (duration > 0 && fabs([RLAs(r[@"duration"], NSNumber.class) doubleValue] - duration) > 2) continue;
-		hit = r;
-		break;
-	}
-	NSString *sid = RLAs(RLAs(hit[@"ids"], NSDictionary.class)[@"spotify"], NSString.class) ?: RLAs(hit[@"id"], NSString.class);
+	NSString *sid = RLMxmSpotifyId(title, artist, seen[1], duration, answered);
 	if (!sid.length) return nil;
 	id canvas = RLJSONGet([@"https://perigee.waterwave.space/api/canvas/" stringByAppendingString:RLEnc(sid)], nil, answered);
 	NSString *url = RLAs(RLAs(canvas, NSDictionary.class)[@"canvas_url"], NSString.class);
