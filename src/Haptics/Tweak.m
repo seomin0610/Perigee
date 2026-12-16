@@ -430,13 +430,10 @@ static void HTUse(NSString *track, NSDictionary *d) {
 	gUntil = -1;
 }
 
-static void HTLoad(NSString *track) {
-	gTrack = track;
-	gTaps = gLevels = nil;
-	gUntil = -1;
-	NSDictionary *cached = [NSDictionary dictionaryWithContentsOfURL:HTCache(track)];
-	if (cached) return HTUse(track, cached);
-	gLoad = HTLoading;
+static NSString *gRunning;
+
+static void HTRun(NSString *track) {
+	gRunning = track;
 	HTFetch(track, ^(NSURL *file) {
 		dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
 			NSDictionary *d = file ? HTAnalyzeFile(file) : nil;
@@ -444,6 +441,7 @@ static void HTLoad(NSString *track) {
 			if (d) [d writeToURL:HTCache(track) error:nil];
 			if (!d) HTLog(@"%@: no audio", track);
 			dispatch_async(dispatch_get_main_queue(), ^{
+				if ([gRunning isEqualToString:track]) gRunning = nil;
 				if (d) return HTUse(track, d);
 				if (![track isEqualToString:gTrack]) return;
 				gLoad = HTFailed;
@@ -451,6 +449,32 @@ static void HTLoad(NSString *track) {
 			});
 		});
 	});
+}
+
+static void HTLoad(NSString *track) {
+	gTrack = track;
+	gTaps = gLevels = nil;
+	gUntil = -1;
+	NSDictionary *cached = [NSDictionary dictionaryWithContentsOfURL:HTCache(track)];
+	if (cached) return HTUse(track, cached);
+	gLoad = HTLoading;
+	if (![track isEqualToString:gRunning]) HTRun(track);
+}
+
+static void HTAhead(void) {
+	static NSString *(*next)(void);
+	static NSString *last;
+	static double at;
+	if (gRunning || CACurrentMediaTime() - at < 5) return;
+	at = CACurrentMediaTime();
+	if (!next) next = dlsym(RTLD_DEFAULT, "TTAudioNext");
+	NSString *track = next ? next() : nil;
+	if (!track || [track isEqualToString:last]) return;
+	last = track;
+	if (![NSFileManager.defaultManager fileExistsAtPath:HTCache(track).path]) {
+		HTLog(@"%@: next song, analysing ahead", track);
+		HTRun(track);
+	}
 }
 
 static BOOL HTEngine(void) {
@@ -545,6 +569,7 @@ static void HTTick(void) {
 	followed = p;
 	NSString *track = HTMatch(gInfo)[2];
 	if ([track length] && (![track isEqualToString:gTrack] || (gLoad == HTFailed && CACurrentMediaTime() - gFailedAt > 30))) HTLoad(track);
+	if (gLoad == HTReady && [track isEqualToString:gTrack]) HTAhead();
 	double now = CMTimeGetSeconds(p.currentTime) + kLead, rate = p.rate;
 	if (!gTaps || ![track isEqualToString:gTrack] || p.timeControlStatus != AVPlayerTimeControlStatusPlaying || !isfinite(now)) {
 		gUntil = -1;

@@ -1626,3 +1626,16 @@ void TTAudioSetSource(TTAudioSourceFn source) {
 	gSource = source;
 	TTASetup();
 }
+
+NSString *TTAudioNext(void) {
+	Class c = NSClassFromString(@"_TtC4WiMP16PlayQueueManager");
+	id q = [c respondsToSelector:@selector(sharedInstance)] ? ((id (*)(id, SEL))objc_msgSend)(c, @selector(sharedInstance)) : nil;
+	NSArray *items = [q respondsToSelector:@selector(items)] ? TTAAs(((id (*)(id, SEL))objc_msgSend)(q, @selector(items)), NSArray.class) : nil;
+	long pos = TTAQLong(q, @selector(currentPosition));
+	if (pos < 0 || pos + 1 >= (long)items.count) return nil;
+	id next = items[pos + 1];
+	Ivar v = class_getInstanceVariable(object_getClass(next), "itemId");
+	if (!v || TTAQLong(items[pos], @selector(type)) != TTAQLong(next, @selector(type))) return nil;
+	const uint8_t *p = (const uint8_t *)(__bridge const void *)next + ivar_getOffset(v);
+	return p[8] ? nil : @(*(const long *)p).stringValue;
+}
