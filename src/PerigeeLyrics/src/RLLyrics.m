@@ -366,16 +366,20 @@ static NSInteger RLScore(NSArray<RLLine *> *lines) {
 	return multi >= 3 && even * 10 >= multi * 8 ? 1 : 2;
 }
 
-static NSInteger RLExtras(NSArray<RLLine *> *lines) {
+static BOOL RLCensored(NSString *s) {
 	static NSRegularExpression *censor;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{ censor = [NSRegularExpression regularExpressionWithPattern:@"\\*{2,}|\\w\\*+\\w" options:0 error:nil]; });
+	return [censor firstMatchInString:s options:0 range:NSMakeRange(0, s.length)] != nil;
+}
+
+static NSInteger RLExtras(NSArray<RLLine *> *lines) {
 	BOOL clean = YES, duet = NO, bg = NO;
 	for (RLLine *l in lines) {
 		bg |= l.bg.count > 0;
 		duet |= l.right;
 		NSString *s = [[[l.main arrayByAddingObjectsFromArray:l.bg ?: @[]] valueForKey:@"text"] componentsJoinedByString:@" "];
-		if (clean && [censor firstMatchInString:s options:0 range:NSMakeRange(0, s.length)]) clean = NO;
+		if (clean && RLCensored(s)) clean = NO;
 	}
 	return clean * 4 + duet * 2 + bg;
 }
@@ -432,7 +436,8 @@ static BOOL RLSameWords(NSSet *a, NSSet *b) {
 
 @interface RLJob : NSObject
 @property (nonatomic) NSMutableArray *dones, *keeps, *settles;
-@property (nonatomic) NSArray<RLLine *> *lines;
+@property (nonatomic) NSArray<RLLine *> *lines, *raw;
+@property (nonatomic) NSUInteger fixed;
 @property (nonatomic, copy) NSString *source, *pick, *script;
 @property (nonatomic) NSData *payload;
 @property (nonatomic) NSInteger score, timing, extras, agree;
@@ -458,7 +463,7 @@ static RLJob *RLCandidate(NSString *source, NSData *d, BOOL romanize) {
 	c.extras = RLExtras(lines);
 	// Musixmatch word timing is often off: its word sync beats line-only sources but loses to any other word source
 	NSInteger timing = c.timing < 2 ? MIN(c.timing, 0) : [source isEqualToString:@"musixmatch"] ? 1 : 2;
-	c.score = timing * 80 + c.extras * 10 + (NSInteger)(kRLSources.count - [kRLSources indexOfObject:source]);
+	c.score = timing * 80 + (c.extras & 3) * 10 + (NSInteger)(kRLSources.count - [kRLSources indexOfObject:source]);
 	c.grams = RLGrams(lines);
 	c.script = RLScriptOf(lines);
 	if (c.timing >= 0) c.starts = RLStarts(lines);
@@ -496,11 +501,163 @@ static RLJob *RLBest(NSArray<RLJob *> *seen, NSString *pick) {
 	return best;
 }
 
+@interface RLToken : NSObject
+@property (nonatomic, copy) NSString *word, *norm;
+@property (nonatomic) NSUInteger line, part;
+@property (nonatomic) NSRange core;
+@property (nonatomic) double at;
+@property (nonatomic) BOOL censored;
+@end
+@implementation RLToken
+@end
+
+static NSArray<RLToken *> *RLTokens(NSArray<RLLine *> *lines) {
+	static NSRegularExpression *word;
+	static NSCharacterSet *keep;
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{
+		word = [NSRegularExpression regularExpressionWithPattern:@"\\S+" options:0 error:nil];
+		NSMutableCharacterSet *k = NSCharacterSet.alphanumericCharacterSet.mutableCopy;
+		[k addCharactersInString:@"*"];
+		keep = k;
+	});
+	NSMutableArray<RLToken *> *out = [NSMutableArray array];
+	[lines enumerateObjectsUsingBlock:^(RLLine *l, NSUInteger li, BOOL *stop) {
+		NSArray *parts = @[ l.main ?: @[], l.bg ?: @[] ];
+		for (NSUInteger part = 0; part < 2; part++) {
+			NSString *joined = [[parts[part] valueForKey:@"text"] componentsJoinedByString:@""];
+			for (NSTextCheckingResult *m in [word matchesInString:joined options:0 range:NSMakeRange(0, joined.length)]) {
+				NSUInteger a = m.range.location, b = NSMaxRange(m.range);
+				while (a < b && ![keep characterIsMember:[joined characterAtIndex:a]]) a++;
+				while (b > a && ![keep characterIsMember:[joined characterAtIndex:b - 1]]) b--;
+				if (a == b) continue;
+				RLToken *t = [RLToken new];
+				t.core = NSMakeRange(a, b - a);
+				t.word = [joined substringWithRange:t.core];
+				t.norm = [[t.word.lowercaseString componentsSeparatedByCharactersInSet:keep.invertedSet] componentsJoinedByString:@""];
+				t.line = li, t.part = part, t.at = l.start;
+				t.censored = RLCensored(t.word);
+				[out addObject:t];
+			}
+		}
+	}];
+	return out;
+}
+
+static BOOL RLFits(RLToken *a, RLToken *b) {
+	if (!a.censored) return [a.norm isEqualToString:b.norm];
+	NSString *head = [a.norm substringToIndex:[a.norm rangeOfString:@"*"].location];
+	NSString *tail = [a.norm substringFromIndex:NSMaxRange([a.norm rangeOfString:@"*" options:NSBackwardsSearch])];
+	return b.norm.length > head.length + tail.length && (!head.length || [b.norm hasPrefix:head]) && (!tail.length || [b.norm hasSuffix:tail]);
+}
+
+// the same word in another source, 2+ of the 2 words on each side lining up; repeats go to the nearest in time
+static RLToken *RLDonor(NSArray<RLToken *> *mine, NSInteger i, NSArray<RLToken *> *o) {
+	RLToken *found;
+	NSInteger most = 0;
+	double near = INFINITY;
+	for (NSInteger j = 0; j < (NSInteger)o.count; j++) {
+		if (o[j].censored || !RLFits(mine[i], o[j])) continue;
+		NSInteger hits = 0;
+		for (NSInteger d = -2; d <= 2; d++)
+			if (d && i + d >= 0 && j + d >= 0 && i + d < (NSInteger)mine.count && j + d < (NSInteger)o.count) hits += RLFits(mine[i + d], o[j + d]);
+		double gap = fabs(o[j].at - mine[i].at);
+		if (hits >= 2 && (hits > most || (hits == most && gap < near))) most = hits, near = gap, found = o[j];
+	}
+	return found;
+}
+
+static NSString *RLFill(NSString *mask, NSString *word) {
+	if (mask.length != word.length) {
+		BOOL cap = [NSCharacterSet.uppercaseLetterCharacterSet characterIsMember:[mask characterAtIndex:0]];
+		return cap ? [[word substringToIndex:1].uppercaseString stringByAppendingString:[word substringFromIndex:1]] : word;
+	}
+	NSMutableString *s = mask.mutableCopy;
+	for (NSUInteger k = 0; k < s.length; k++)
+		if ([s characterAtIndex:k] == '*') [s replaceCharactersInRange:NSMakeRange(k, 1) withString:[word substringWithRange:NSMakeRange(k, 1)]];
+	return s;
+}
+
+// same length keeps every syllable's timing, otherwise the syllables under the word merge into one
+static void RLReplace(NSMutableArray<RLSyl *> *syls, NSRange r, NSString *with) {
+	NSInteger first = -1, last = -1;
+	NSUInteger at = 0, firstAt = 0, lastAt = 0;
+	for (NSUInteger i = 0; i < syls.count; i++) {
+		NSUInteger len = syls[i].text.length;
+		if (at + len > r.location && at < NSMaxRange(r)) {
+			if (first < 0) first = i, firstAt = at;
+			last = i, lastAt = at;
+		}
+		at += len;
+	}
+	if (first < 0) return;
+	if (with.length == r.length) {
+		at = firstAt;
+		for (NSInteger i = first; i <= last; i++) {
+			NSString *t = syls[i].text;
+			NSRange in = NSIntersectionRange(NSMakeRange(at, t.length), r);
+			syls[i] = RLMakeSyl([t stringByReplacingCharactersInRange:NSMakeRange(in.location - at, in.length) withString:[with substringWithRange:NSMakeRange(in.location - r.location, in.length)]], syls[i].start, syls[i].end);
+			at += t.length;
+		}
+		return;
+	}
+	NSString *head = [syls[first].text substringToIndex:r.location - firstAt], *tail = [syls[last].text substringFromIndex:NSMaxRange(r) - lastAt];
+	syls[first] = RLMakeSyl([NSString stringWithFormat:@"%@%@%@", head, with, tail], syls[first].start, syls[last].end);
+	[syls removeObjectsInRange:NSMakeRange(first + 1, last - first)];
+}
+
+static NSArray<RLLine *> *RLUncensor(RLJob *best, NSArray<RLJob *> *seen, NSUInteger *fixed) {
+	*fixed = 0;
+	if (best.extras & 4) return best.lines;
+	NSMutableDictionary<NSString *, NSNumber *> *ranks = [NSMutableDictionary dictionary];
+	NSMutableArray<RLJob *> *donors = [NSMutableArray array];
+	for (RLJob *y in seen)
+		if (y != best && RLSameWords(best.grams, y.grams)) [donors addObject:y], ranks[y.source] = @(RLRank(y, seen, nil));
+	if (!donors.count) return best.lines;
+	[donors sortUsingComparator:^NSComparisonResult(RLJob *a, RLJob *b) { return [ranks[b.source] compare:ranks[a.source]]; }];
+	NSMutableArray<NSArray<RLToken *> *> *pools = [NSMutableArray array];
+	for (RLJob *y in donors) [pools addObject:RLTokens(y.lines)];
+	NSArray<RLToken *> *mine = RLTokens(best.lines);
+	NSMutableDictionary<NSNumber *, NSMutableArray *> *edits = [NSMutableDictionary dictionary];
+	for (NSInteger i = 0; i < (NSInteger)mine.count; i++) {
+		RLToken *w = mine[i], *found;
+		if (!w.censored) continue;
+		for (NSArray<RLToken *> *o in pools)
+			if ((found = RLDonor(mine, i, o))) break;
+		if (!found) continue;
+		if (!edits[@(w.line)]) edits[@(w.line)] = [NSMutableArray array];
+		[edits[@(w.line)] addObject:@[ w, RLFill(w.word, found.word) ]];
+		(*fixed)++;
+	}
+	if (!*fixed) return best.lines;
+	NSMutableArray<RLLine *> *out = best.lines.mutableCopy;
+	[edits enumerateKeysAndObjectsUsingBlock:^(NSNumber *li, NSMutableArray *list, BOOL *stop) {
+		RLLine *src = out[li.unsignedIntegerValue], *l = [RLLine new];
+		NSMutableArray *main = src.main.mutableCopy, *bg = src.bg.mutableCopy ?: [NSMutableArray array];
+		for (NSArray *e in [list reverseObjectEnumerator]) {
+			RLToken *w = e[0];
+			RLReplace(w.part ? bg : main, w.core, e[1]);
+		}
+		l.start = src.start, l.end = src.end, l.main = main, l.bg = bg, l.tr = src.tr, l.mx = src.mx;
+		l.key = src.key, l.lang = src.lang, l.right = src.right, l.trOwn = src.trOwn;
+		out[li.unsignedIntegerValue] = l;
+	}];
+	NSArray *res = out.copy;
+	objc_setAssociatedObject(res, @selector(RLSourceName:), RLSourceName(best.lines), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	objc_setAssociatedObject(res, @selector(RLCredit:), RLCredit(best.lines), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	return res;
+}
+
 static BOOL RLChoose(RLJob *j) {
 	RLJob *best = RLBest(j.seen, j.pick);
-	if (!best || best.lines == j.lines) return NO;
-	RLLog(@"%@: %lu lines (score %ld, %ld agree%@)%@", best.source, (unsigned long)best.lines.count, (long)best.score, (long)best.agree, [best.source isEqualToString:j.pick] ? @", picked" : @"", j.lines ? [@" replacing " stringByAppendingString:j.source] : @"");
-	j.lines = best.lines;
+	if (!best) return NO;
+	NSUInteger fixed;
+	NSArray *lines = RLUncensor(best, j.seen, &fixed);
+	if (best.lines == j.raw && fixed == j.fixed) return NO;
+	RLLog(@"%@: %lu lines (score %ld, %ld agree%@%@)%@", best.source, (unsigned long)best.lines.count, (long)best.score, (long)best.agree, [best.source isEqualToString:j.pick] ? @", picked" : @"", fixed ? [NSString stringWithFormat:@", %lu uncensored", (unsigned long)fixed] : @"", j.lines ? [@" replacing " stringByAppendingString:j.source] : @"");
+	j.lines = lines;
+	j.raw = best.lines;
+	j.fixed = fixed;
 	j.source = best.source;
 	return YES;
 }
