@@ -134,6 +134,8 @@ static NSString *gGeniusStatus;
 	[vc.view addSubview:_web];
 	_sheet = [[UINavigationController alloc] initWithRootViewController:vc];
 	_sheet.modalInPresentation = YES;
+	_sheet.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+	if (@available(iOS 17.0, *)) _sheet.sheetPresentationController.traitOverrides.userInterfaceStyle = UIUserInterfaceStyleDark;
 	UIViewController *top;
 	for (UIScene *scene in UIApplication.sharedApplication.connectedScenes)
 		if ([scene isKindOfClass:UIWindowScene.class])
