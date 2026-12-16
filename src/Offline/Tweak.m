@@ -351,7 +351,7 @@ static void OFAsk(void (^go)(BOOL v1)) {
 	});
 }
 
-#pragma mark - v1 login (TidalCore)
+#pragma mark - v1 login
 
 static void OFToken(void (^done)(NSString *token)) {
 	void (*token)(void (^)(NSString *)) = dlsym(RTLD_DEFAULT, "TTV1Token");

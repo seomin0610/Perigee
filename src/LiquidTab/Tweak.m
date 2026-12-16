@@ -427,7 +427,7 @@ static __weak LTTabs *gTabs;
 }
 @end
 
-#pragma mark - Home long press (Perigee settings)
+#pragma mark - Home long press
 
 static void LTTabButtonViews(UIView *v, NSMutableArray *out) {
 	if (v.hidden || v.alpha < 0.01) return;

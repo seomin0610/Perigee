@@ -82,7 +82,7 @@ static void KSMapLimit(NSArray *items, long limit, void (^fn)(id item)) {
 	dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
 }
 
-#pragma mark - TIDAL (TIDAL's own search request, other query)
+#pragma mark - TIDAL
 
 static NSMutableURLRequest *KSTidalRequest(NSURLRequest *search, NSURL *url) {
 	NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestUseProtocolCachePolicy timeoutInterval:15];

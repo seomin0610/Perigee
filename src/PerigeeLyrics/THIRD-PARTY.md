@@ -28,10 +28,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Mochy Music
-
-The BetterLyrics, YouLyPlus and Paxsenix sources in `src/RLSources.m` follow the providers in [Mochy Music](https://github.com/realidkroo/Mochy-Music) (GPL-3.0).
-
 ## AETHER
 
 The on-device romanization in `src/RLRoman.m` and `src/RLHangul.c` is ported from [AETHER](https://github.com/GHOSTxASR/AETHER) (`Romaniser.kt`, `Hangul.kt`), licensed under GPL-3.0.

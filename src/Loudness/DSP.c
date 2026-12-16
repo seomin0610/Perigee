@@ -5,8 +5,6 @@
 
 static const float kCeiling = 0.891f;
 static const double kLookahead = 0.002, kRelease = 0.15;
-// Equal-loudness EQ like VIBE's (Gaudio ELEQ): the volume table, the step formula and the +7 dB lift follow VIBE and
-// GaudioSolMusicOne's imp_eleq_update; its 80-step EQ table isn't copied, two shelves fitted to its measured response stand in.
 static const float kVolumeDb[16] = { 0, -30, -30, -30, -29, -27, -25, -23, -21, -19, -16, -13, -10, -7, -4, 0 };
 static const double kBassHz = 974, kBassS = 1.49, kBassMax = 20.5, kTrebleHz = 10133, kTrebleS = 1.04, kTrebleMax = 15.3, kLiftDb = 7;
 

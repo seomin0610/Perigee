@@ -408,7 +408,7 @@ static void KRFinish(void) {
 
 static double KRSongNow(void) { return gLastSong + (KRHostNow() - gLastHost) * gRate; }
 
-// At least 17 semitone lanes (VIBE's note view), widened to fit every note of the singer in sight; 1.5 s past, 3.5 s ahead.
+// At least 17 semitone lanes, widened to fit every note of the singer in sight; 1.5 s past, 3.5 s ahead.
 // Your voice is drawn in the octave nearest the singer's note at that moment, so singing it an octave off still lines up.
 @interface KRBar : UIView
 @property (nonatomic) float focus, lanes;

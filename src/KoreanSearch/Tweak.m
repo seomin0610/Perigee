@@ -36,7 +36,7 @@ static NSString *KSPhrase(NSURL *url) {
 	return [phrase stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceCharacterSet];
 }
 
-#pragma mark - Cache (plugin's index.ts: 100 phrases, "nothing found" kept a minute)
+#pragma mark - Cache
 
 static NSMutableDictionary<NSString *, NSDictionary *> *gCache;
 static NSMutableArray<NSString *> *gCacheOrder;
@@ -195,7 +195,7 @@ static NSArray *hook_protocolClasses(NSURLSessionConfiguration *self, SEL _cmd) 
 	return [a containsObject:KSProtocol.class] ? a : [@[ KSProtocol.class ] arrayByAddingObjectsFromArray:a];
 }
 
-#pragma mark - Settings (drawn by TidalCore; without it the defaults in KS.h apply)
+#pragma mark - Settings
 
 @interface KSSettings : NSObject
 @end

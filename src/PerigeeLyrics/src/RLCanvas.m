@@ -4,7 +4,7 @@
 #import <unistd.h>
 
 static NSCache *gCanvases;
-static NSString *gTitle, *gArtist, *gKey, *gURL, *gPlaying;
+static NSString *gTitle, *gArtist, *gKey, *gURL, *gPlaying, *gFailed;
 static double gDuration;
 static NSUInteger gSeq;
 static AVQueuePlayer *gPlayer;
@@ -67,7 +67,7 @@ static void RLCanvasStop(void) {
 	gLooper = nil;
 	gLayer = nil;
 	gShade = nil;
-	gPlaying = gURL = nil;
+	gPlaying = gURL = gFailed = nil;
 	RLCanvasShowCover();
 }
 
@@ -152,7 +152,13 @@ BOOL RLCanvasKeep(NSString *title, NSString *artist, double duration, NSArray *s
 }
 
 void RLCanvasReload(void) {
-	if (gKey) [gCanvases removeObjectForKey:gKey];
+	if (gKey) {
+		NSFileManager *fm = NSFileManager.defaultManager;
+		NSString *kept = [RLOfflineDir(gTitle, gArtist, gDuration) stringByAppendingPathComponent:@"canvas.mp4"];
+		[gCanvases removeObjectForKey:gKey];
+		[fm removeItemAtPath:RLCanvasFile(gKey) error:nil];
+		if (kept) [fm removeItemAtPath:kept error:nil];
+	}
 	RLCanvasSetting();
 }
 
@@ -221,6 +227,18 @@ void RLCanvasSync(RLBackdrop *backdrop, UIView *player, BOOL lyrics) {
 		[gLayer addSublayer:gShade];
 		gPlaying = gURL;
 		RLLog(@"canvas on %@", NSStringFromCGRect(backdrop.bounds));
+	}
+	AVPlayerItem *item = gPlayer.currentItem;
+	if (gPlayer.status == AVPlayerStatusFailed || gLooper.status == AVPlayerLooperStatusFailed || item.status == AVPlayerItemStatusFailed || (gLooper.status == AVPlayerLooperStatusReady && !item)) {
+		RLLog(@"canvas failed for %@: %@", gTitle, (gLooper.error ?: item.error ?: gPlayer.error).localizedDescription ?: @"no item");
+		if ([gFailed isEqualToString:gURL]) gURL = nil;
+		else gFailed = gURL;
+		[gLooper disableLooping];
+		[gPlayer pause];
+		[gLayer removeFromSuperlayer];
+		gPlaying = nil;
+		RLCanvasShowCover();
+		return;
 	}
 	[CATransaction begin];
 	[CATransaction setDisableActions:YES];

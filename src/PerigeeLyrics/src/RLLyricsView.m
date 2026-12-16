@@ -9,7 +9,7 @@ static NSString *RLTrimEnd(NSString *s) {
 	return r.location == NSNotFound ? @"" : [s substringToIndex:NSMaxRange(r)];
 }
 
-#pragma mark - Line view: each text block drawn once, dim copy + bright copy under a per-syllable wipe
+#pragma mark - Line view
 
 @interface RLSlot : NSObject {
 @public
@@ -693,7 +693,7 @@ static double RLSmooth(double p) {
 }
 @end
 
-#pragma mark - Settings sheet (long-press the lyrics)
+#pragma mark - Settings sheet
 
 @interface RLSettingsViewController : UIViewController
 @end

@@ -162,7 +162,6 @@ int KRPitchPush(KRPitch *p, float x, float gate, float *note, float *alt, float 
 	return 1;
 }
 
-// VIBE's grades (0.3 / 0.8 / 1.2 semitones), octave folded so a song can be sung an octave up or down.
 int KRGrade(float user, float ref) {
 	float d = fmodf(fabsf(user - ref), 12);
 	if (d > 6) d = 12 - d;

@@ -14,17 +14,15 @@ Perigee for TIDAL
 | [KoreanSearch](src/KoreanSearch) | Find songs by their Korean titles |
 | [LiquidTab](src/LiquidTab) | The iOS 26 system tab bar |
 | [Privacy](src/Privacy) | Blocks TIDAL's trackers |
-| [Offline](src/Offline) | Download offline tracks from v1 playbackinfo instead of v2 trackManifests |
+| [Offline](src/Offline) | Offline downloads from v1 or v2 |
 | [Loudness](src/Loudness) | Same volume from song to song |
 | [Cache](src/Cache) | Songs start right away from a local cache (needs Secondary Login) |
 | [Karaoke](src/Karaoke) | Turns the vocals down, like a karaoke track |
 | [Monochrome](src/Monochrome) | Plays songs TIDAL won't stream (label-blocked) from [Monochrome](https://github.com/monochrome-music/monochrome), then YouTube Music |
 | [SideloadFix](src/SideloadFix) | Stay logged in after sideloading (always include it) |
-| [PerigeeLyrics](src/PerigeeLyrics) | Lyrics, based on [Radiant Lyrics](https://radiant-lyrics.org) by meowarex (modified, GPL-3.0) |
+| [PerigeeLyrics](src/PerigeeLyrics) | Lyrics |
 
-Each tweak also works on its own.
-
-Perigee Lyrics is based on [Radiant Lyrics](https://radiant-lyrics.org) by [meowarex](https://github.com/meowarex). It is a modified version, **not an official Radiant Lyrics build**, and does not use the Radiant Lyrics API.
+Perigee Lyrics is based on [Radiant Lyrics](https://radiant-lyrics.org) by [meowarex](https://github.com/meowarex). Modified version (GPL-3.0), **not an official Radiant Lyrics build**.
 
 ## Download
 <h3 align="center">
@@ -47,8 +45,6 @@ Needs [Theos](https://theos.dev), [cyan](https://github.com/asdfzxcvbn/pyzule-rw
 
     git clone https://github.com/seomin0610/Perigee
     ./build-all.sh <decrypted TIDAL.ipa>
-
-Writes `Perigee_TIDAL_<TIDAL version>_<version>.ipa` with every tweak in the right load order, and a `.deb` of the same name for rootless jailbreaks (no SideloadFix; files are prefixed `A_`, `B_`, ... to keep the load order). The version comes from `git describe --tags`. Haptics can't set `MusicHapticsSupported` from a deb, so it stays silent there.
 
 ## Translations
 

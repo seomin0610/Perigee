@@ -22,7 +22,7 @@ static NSString *KSGroup(NSString *s, NSString *pattern) {
 
 static NSString *KSTrim(NSString *s) { return [s stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; }
 
-#pragma mark - match.ts
+#pragma mark - Match
 
 BOOL KSHasHangul(NSString *s) {
 	static NSCharacterSet *hangul;
@@ -161,7 +161,7 @@ BOOL KSQueryMentionsArtist(NSString *phrase, NSArray<NSString *> *names) {
 	return NO;
 }
 
-#pragma mark - komca.native.ts parsing
+#pragma mark - KOMCA parsing
 
 static NSString *KSDecodeEntities(NSString *s) {
 	NSArray *pairs = @[ @[ @"&nbsp;", @" " ], @[ @"&amp;", @"&" ], @[ @"&lt;", @"<" ], @[ @"&gt;", @">" ], @[ @"&quot;", @"\"" ], @[ @"&#39;", @"'" ] ];

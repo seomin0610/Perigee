@@ -45,7 +45,7 @@ void LLArtReset(BOOL files) {
 	if (files) dispatch_async(gQueue ?: dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ [NSFileManager.defaultManager removeItemAtURL:LLCacheDir() error:nil]; });
 }
 
-#pragma mark - Blocking helpers (gQueue only)
+#pragma mark - Blocking helpers
 
 static NSData *LLGet(NSURLRequest *req) {
 	__block NSData *out;

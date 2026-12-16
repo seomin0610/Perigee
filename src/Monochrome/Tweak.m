@@ -455,7 +455,7 @@ static void MCVisitor(void (^done)(NSString *visitor)) {
 	       });
 }
 
-// VISIONOS hands out plain itag 140 links that serve the whole file with no PoToken (Mochy Music, Metrolist); one GET of it is throttled, &range= chunks aren't
+// VISIONOS hands out plain itag 140 links that serve the whole file with no PoToken; one GET of it is throttled, &range= chunks aren't
 static void MCPlayer(NSString *track, NSString *video, void (^done)(NSArray<NSURL *> *, NSDictionary *)) {
 	MCVisitor(^(NSString *visitor) {
 		NSMutableDictionary *h = [@{ @"User-Agent": @"com.google.visionos.youtube/1.04(RealityDevice17,1; U; CPU visionOS 26_6_0 like Mac OS X; US)", @"X-Goog-Api-Format-Version": @"2",

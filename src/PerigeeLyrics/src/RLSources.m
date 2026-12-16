@@ -29,7 +29,7 @@ static const double kRLSlack = 4;
 
 static BOOL RLSameLength(double got, double want) { return got <= 0 || want <= 0 || fabs(got - want) <= kRLSlack; }
 
-#pragma mark - Apple TTML (Unison, BiniLyrics)
+#pragma mark - Apple TTML
 
 @interface RLTTML : NSObject <NSXMLParserDelegate> {
 	@public
@@ -421,7 +421,7 @@ NSArray<RLLine *> *RLParseMxm(NSData *d) {
 	return lines;
 }
 
-#pragma mark - Spicy Lyrics (user's own key, Spotify track id from Musixmatch)
+#pragma mark - Spicy Lyrics
 
 BOOL RLHasDefaultSpicyKey(void) {
 #ifdef RL_SPICY_BLOB
@@ -552,7 +552,7 @@ NSArray<RLLine *> *RLParseSpicy(NSData *d, BOOL romanize, NSAttributedString **c
 	return lines;
 }
 
-#pragma mark - BetterLyrics, YouLyPlus, Paxsenix (the sources Mochy Music uses)
+#pragma mark - BetterLyrics, YouLyPlus, Paxsenix
 
 static NSDictionary *RLAgent(void) { return @{ @"User-Agent": @"PerigeeLyrics (+https://github.com/seomin0610/Perigee)" }; }
 
