@@ -24,10 +24,10 @@ static id RLJSONGet(NSString *url, NSDictionary *headers, BOOL *answered) {
 	return [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
 }
 
-static NSString *RLCanvasLookup(NSString *title, NSString *artist, double duration, NSArray *seen, BOOL *answered) {
-	NSString *sid = RLMxmSpotifyId(title, artist, seen[1], duration, answered);
-	if (!sid.length) return nil;
-	id canvas = RLJSONGet([@"https://perigee.waterwave.space/api/canvas/" stringByAppendingString:RLEnc(sid)], nil, answered);
+static NSString *RLCanvasLookup(NSArray *seen, BOOL *answered) {
+	NSString *tid = seen[3];
+	if (!tid.length) { *answered = NO; return nil; }
+	id canvas = RLJSONGet([@"https://perigee.waterwave.space/api/canvas/" stringByAppendingString:RLEnc(tid)], nil, answered);
 	NSString *url = RLAs(RLAs(canvas, NSDictionary.class)[@"canvas_url"], NSString.class);
 	return [url hasPrefix:@"https://"] ? url : nil;
 }
@@ -98,14 +98,20 @@ static void RLCanvasDownload(NSString *url, NSString *file, NSUInteger seq, NSSt
 	}] resume];
 }
 
-static void RLCanvasResolve(NSUInteger seq, NSString *key, NSString *title, NSString *artist, double duration, NSString *file) {
+static void RLCanvasResolve(NSUInteger seq, NSString *key, NSString *title, double duration, NSString *file, int tries) {
 	NSArray *seen = RLSeen(title, duration);
+	if (![seen[3] length] && tries < 3) {
+		dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+			if (seq == gSeq) RLCanvasResolve(seq, key, title, duration, file, tries + 1);
+		});
+		return;
+	}
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
 		BOOL answered = YES;
-		NSString *url = RLCanvasLookup(title, artist, duration, seen, &answered);
+		NSString *url = RLCanvasLookup(seen, &answered);
 		dispatch_async(dispatch_get_main_queue(), ^{
 			if (answered) [gCanvases setObject:url ?: NSNull.null forKey:key];
-			RLLog(@"canvas for %@ (ISRC %@): %@", title, seen[1] ?: @"unknown", url ? @"found" : answered ? @"none" : @"lookup failed");
+			RLLog(@"canvas for %@ (track %@): %@", title, [seen[3] length] ? seen[3] : @"unknown", url ? @"found" : answered ? @"none" : @"lookup failed");
 			if (url && seq == gSeq) RLCanvasDownload(url, file, seq, title);
 		});
 	});
@@ -132,7 +138,7 @@ void RLCanvasTrack(NSString *title, NSString *artist, double duration) {
 		if (cached != NSNull.null) RLCanvasDownload(cached, file, seq, title);
 		return;
 	}
-	RLCanvasResolve(seq, key, title, artist, duration, file);
+	RLCanvasResolve(seq, key, title, duration, file, 0);
 }
 
 BOOL RLCanvasKeep(NSString *title, NSString *artist, double duration, NSArray *seen, NSString *file) {
@@ -144,7 +150,7 @@ BOOL RLCanvasKeep(NSString *title, NSString *artist, double duration, NSArray *s
 		return YES;
 	}
 	BOOL answered = YES;
-	NSString *url = RLCanvasLookup(title, artist, duration, seen, &answered);
+	NSString *url = RLCanvasLookup(seen, &answered);
 	NSData *d;
 	if (url) answered = RLGet(url, nil, 60, &d) == 200 && [d writeToFile:file atomically:YES];
 	RLLog(@"offline canvas for %@: %@", title, url ? (answered ? @"saved" : @"download failed") : answered ? @"none" : @"lookup failed");

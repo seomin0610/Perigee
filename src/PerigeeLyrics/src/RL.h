@@ -83,7 +83,6 @@ NSString *RLMxmToken(NSString *rejected);
 NSData *RLUnisonGet(NSString *title, NSString *artist, double duration);
 NSData *RLBiniGet(NSString *title, NSString *artist, NSString *isrc, double duration);
 NSData *RLMxmGet(NSString *title, NSString *artist, NSString *isrc, double duration);
-NSString *RLMxmSpotifyId(NSString *title, NSString *artist, NSString *isrc, double duration, BOOL *answered);
 NSData *RLSpicyGet(NSString *title, NSString *artist, NSString *isrc, double duration);
 BOOL RLHasDefaultSpicyKey(void);
 NSData *RLLrclibGet(NSString *title, NSString *artist, double duration);

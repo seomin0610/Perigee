@@ -219,28 +219,6 @@ NSData *RLMxmGet(NSString *title, NSString *artist, NSString *isrc, double durat
 	return nil;
 }
 
-NSString *RLMxmSpotifyId(NSString *title, NSString *artist, NSString *isrc, double duration, BOOL *answered) {
-	NSString *token;
-	for (int attempt = 0; attempt < 2; attempt++) {
-		token = RLMxmToken(token);
-		if (!token) break;
-		NSMutableDictionary *q = [@{ @"usertoken": token, @"q_track": title, @"q_artist": artist } mutableCopy];
-		if (duration > 0) q[@"q_duration"] = @(llround(duration)).stringValue;
-		if (isrc.length) q[@"track_isrc"] = isrc;
-		NSInteger st;
-		NSDictionary *track = RLAs(RLMxm(@"matcher.track.get", RLQuery(q), &st)[@"track"], NSDictionary.class);
-		if (st == 401) continue;
-		if (st != 200 && st != 404) break;
-		double len = RLNumOf(track[@"track_length"]);
-		BOOL same = (isrc.length && [RLAs(track[@"track_isrc"], NSString.class) isEqualToString:isrc]) ||
-		            ([RLLineKey(RLAs(track[@"track_name"], NSString.class) ?: @"") isEqualToString:RLLineKey(title)] && (duration <= 0 || len <= 0 || fabs(len - duration) <= 2));
-		NSString *sid = same ? RLAs(track[@"track_spotify_id"], NSString.class) ?: RLAs([RLAs(track[@"commontrack_spotify_ids"], NSArray.class) firstObject], NSString.class) : nil;
-		return sid.length ? sid : nil;
-	}
-	*answered = NO;
-	return nil;
-}
-
 NSData *RLLrclibGet(NSString *title, NSString *artist, double duration) {
 	if (duration <= 0) return nil;
 	NSData *d;

@@ -175,7 +175,7 @@ static NSURLSessionDataTask *hook_dataTask(NSURLSession *self, SEL _cmd, NSURLRe
 		if (err || RLTidalHasLyrics(data, resp)) {
 			RLLog(@"TIDAL lyrics for %@: %@", trackId, err ? err.localizedDescription : @"present");
 			done(data, resp, err);
-			if (!err && RLBool(@"animCover", YES)) RLTrackInfo(self, req, trackId, ^(NSString *title, NSString *artist, NSString *isrc, double duration) { RLTrackSeen(title, isrc, duration, trackId); });
+			if (!err && (RLBool(@"animCover", YES) || RLBool(@"canvas", YES))) RLTrackInfo(self, req, trackId, ^(NSString *title, NSString *artist, NSString *isrc, double duration) { RLTrackSeen(title, isrc, duration, trackId); });
 			return;
 		}
 		RLTrackInfo(self, req, trackId, ^(NSString *title, NSString *artist, NSString *isrc, double duration) {
