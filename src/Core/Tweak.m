@@ -1109,6 +1109,69 @@ static void TTRestore(NSURL *url) {
 	]);
 }
 
+static NSString *TTStamp(void) {
+	NSDateFormatter *f = [NSDateFormatter new];
+	f.dateFormat = @"yyMMdd-HHmmss";
+	return [f stringFromDate:NSDate.date];
+}
+
+static NSString *TTLogText(void) {
+	NSError *err;
+	OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&err];
+	NSMutableString *out = [NSMutableString stringWithFormat:@"Perigee %@, TIDAL %@, iOS %@\n", TT_BUILD,
+	                                                       [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], UIDevice.currentDevice.systemVersion];
+	NSDateFormatter *f = [NSDateFormatter new];
+	f.dateFormat = @"HH:mm:ss.SSS";
+	for (OSLogEntry *e in [store entriesEnumeratorWithOptions:0 position:nil predicate:nil error:&err]) {
+		NSString *sub = [e isKindOfClass:OSLogEntryLog.class] ? ((OSLogEntryLog *)e).subsystem : nil;
+		if ([e.composedMessage containsString:@"[Tidal"] || [e.composedMessage containsString:@"[PerigeeLyrics]"] || [sub hasPrefix:@"com.tidal.sdk.offliner"]) [out appendFormat:@"%@ %@\n", [f stringFromDate:e.date], e.composedMessage];
+	}
+	if (err) [out appendFormat:@"%@\n", err];
+	return out;
+}
+
+static NSURL *TTLogFile(void) {
+	NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"Perigee-%@.log", TTStamp()]]];
+	return [TTLogText() writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil] ? file : nil;
+}
+
+static NSURL *TTDebugFile(void) {
+	NSFileManager *fm = NSFileManager.defaultManager;
+	NSURL *dir = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[@"Perigee-debug-" stringByAppendingString:TTStamp()]]];
+	[fm createDirectoryAtURL:dir withIntermediateDirectories:YES attributes:nil error:nil];
+	[TTLogText() writeToURL:[dir URLByAppendingPathComponent:@"log.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+	[[NSUserDefaults.standardUserDefaults persistentDomainForName:NSBundle.mainBundle.bundleIdentifier] writeToURL:[dir URLByAppendingPathComponent:@"defaults.plist"] error:nil];
+	__block BOOL guarded;
+	dispatch_sync(dispatch_get_main_queue(), ^{ guarded = UIApplication.sharedApplication.isProtectedDataAvailable; });
+	NSMutableString *list = [NSMutableString stringWithFormat:@"protected data available %d\n", guarded];
+	NSDateFormatter *f = [NSDateFormatter new];
+	f.dateFormat = @"yyMMdd-HHmmss";
+	for (NSString *top in @[ @"Library", @"Documents" ]) {
+		NSString *root = [NSHomeDirectory() stringByAppendingPathComponent:top];
+		NSDirectoryEnumerator *e = [fm enumeratorAtPath:root];
+		for (NSString *rel in e) {
+			NSDictionary *a = e.fileAttributes;
+			BOOL folder = [a.fileType isEqual:NSFileTypeDirectory];
+			[list appendFormat:@"%@/%@\t%@\t%@\t%@\n", top, rel, folder ? @"dir" : @(a.fileSize), a[NSFileProtectionKey] ?: @"-", [f stringFromDate:a.fileModificationDate]];
+			if (folder && ([rel hasPrefix:@"Caches/"] || [rel hasPrefix:@"WebKit"] || [rel.pathExtension isEqual:@"movpkg"])) [e skipDescendants];
+			NSString *name = rel.lastPathComponent;
+			BOOL want = [rel hasPrefix:@"Preferences/"] || [name containsString:@".sqlite"] || [name hasSuffix:@".db"] || [name hasSuffix:@".db-wal"] || [name hasSuffix:@".db-shm"] || [name hasSuffix:@".store"];
+			if (folder || !want || a.fileSize > 50 << 20 || [top isEqual:@"Documents"]) continue;
+			NSURL *to = [dir URLByAppendingPathComponent:[@"files" stringByAppendingPathComponent:rel]];
+			[fm createDirectoryAtURL:to.URLByDeletingLastPathComponent withIntermediateDirectories:YES attributes:nil error:nil];
+			[fm copyItemAtPath:[root stringByAppendingPathComponent:rel] toPath:to.path error:nil];
+		}
+	}
+	[list writeToURL:[dir URLByAppendingPathComponent:@"files.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+	__block NSURL *zip;
+	NSURL *dest = [dir URLByAppendingPathExtension:@"zip"];
+	[[NSFileCoordinator new] coordinateReadingItemAtURL:dir options:NSFileCoordinatorReadingForUploading error:nil byAccessor:^(NSURL *tmp) {
+		if ([fm moveItemAtURL:tmp toURL:dest error:nil]) zip = dest;
+	}];
+	[fm removeItemAtURL:dir error:nil];
+	return zip;
+}
+
 static void TTShare(UIViewController *vc, NSURL *file, id<UIPopoverPresentationControllerSourceItem> source) {
 	if (!file) return TTAlert(TTL(@"Couldn't save the file"), nil, nil);
 	UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[ file ] applicationActivities:nil];
@@ -1202,7 +1265,7 @@ static void TTShare(UIViewController *vc, NSURL *file, id<UIPopoverPresentationC
 }
 @end
 
-typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowBackup, TTRowLogin, TTRowTestUpdate };
+typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowDebug, TTRowBackup, TTRowLogin, TTRowTestUpdate };
 
 @interface TTSettings : TTGroupedTable
 @end
@@ -1237,26 +1300,13 @@ typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowBac
 
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
 
-- (void)exportLogs:(UITableViewCell *)source {
+- (void)export:(UITableViewCell *)source with:(NSURL *(^)(void))make {
 	if (source.accessoryView) return;
 	UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
 	[spin startAnimating];
 	source.accessoryView = spin;
 	dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-		NSError *err;
-		OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier error:&err];
-		NSMutableString *out = [NSMutableString stringWithFormat:@"Perigee %@, TIDAL %@, iOS %@\n", TT_BUILD,
-		                                                       [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"], UIDevice.currentDevice.systemVersion];
-		NSDateFormatter *f = [NSDateFormatter new];
-		f.dateFormat = @"HH:mm:ss.SSS";
-		for (OSLogEntry *e in [store entriesEnumeratorWithOptions:0 position:nil predicate:nil error:&err]) {
-			NSString *sub = [e isKindOfClass:OSLogEntryLog.class] ? ((OSLogEntryLog *)e).subsystem : nil;
-			if ([e.composedMessage containsString:@"[Tidal"] || [e.composedMessage containsString:@"[PerigeeLyrics]"] || [sub hasPrefix:@"com.tidal.sdk.offliner"]) [out appendFormat:@"%@ %@\n", [f stringFromDate:e.date], e.composedMessage];
-		}
-		if (err) [out appendFormat:@"%@\n", err];
-		f.dateFormat = @"yyMMdd-HHmmss";
-		NSURL *file = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"Perigee-%@.log", [f stringFromDate:NSDate.date]]]];
-		[out writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:nil];
+		NSURL *file = make();
 		dispatch_async(dispatch_get_main_queue(), ^{
 			source.accessoryView = nil;
 			TTShare(self, file, source);
@@ -1307,6 +1357,7 @@ typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowBac
 		switch ((TTAdvancedRow)ip.row) {
 		case TTRowOnboarding: c.text = TTL(@"Reset Onboarding"); break;
 		case TTRowLogs: c.text = TTL(@"Export Logs"); break;
+		case TTRowDebug: c.text = TTL(@"Export Debug Data"); break;
 		case TTRowBackup: c.text = TTL(@"Back Up & Restore"); break;
 		default: c.text = TTL(@"Test Update Sheet"); break;
 		}
@@ -1364,7 +1415,8 @@ typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowBac
 	if (ip.section == 0) [self.navigationController pushViewController:[[TTTweakPage alloc] initWithTweak:_tweaks[ip.row]] animated:YES];
 	else if (ip.section == 2 && ip.row == TTRowLogin) TTV1User() ? TTV1Save(nil) : TTV1Login();
 	else if (ip.section == 2 && ip.row == TTRowTestUpdate) TTShowUpdate(@"999999-9999", @"## Test\n- **Bold** item\n- `code`\n> quote\n\nhttps://github.com/seomin0610/Perigee");
-	else if (ip.section == 2 && ip.row == TTRowLogs) [self exportLogs:[tv cellForRowAtIndexPath:ip]];
+	else if (ip.section == 2 && ip.row == TTRowLogs) [self export:[tv cellForRowAtIndexPath:ip] with:^{ return TTLogFile(); }];
+	else if (ip.section == 2 && ip.row == TTRowDebug) [self export:[tv cellForRowAtIndexPath:ip] with:^{ return TTDebugFile(); }];
 	else if (ip.section == 2 && ip.row == TTRowBackup) [self.navigationController pushViewController:[[TTBackupPage alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
 	else if (ip.section == 2) {
 		[NSUserDefaults.standardUserDefaults removeObjectForKey:kSeenBuild];

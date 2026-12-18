@@ -63,6 +63,7 @@
 "Log Out of Secondary Login" = "보조 로그아웃";
 "Reset Onboarding" = "온보딩 상태 재설정";
 "Export Logs" = "로그 내보내기";
+"Export Debug Data" = "진단 데이터 내보내기";
 "Test Update Sheet" = "업데이트 창 테스트";
 "Version" = "버전";
 "Check for Updates" = "업데이트 확인";
