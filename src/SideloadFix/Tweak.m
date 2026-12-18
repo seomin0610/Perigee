@@ -91,6 +91,33 @@ static id hook_baseAssetTask(id self, SEL _cmd, id asset, NSString *title, NSDat
 	return SFLegacyAssetTask(self, asset, options) ?: orig_baseAssetTask(self, _cmd, asset, title, art, options);
 }
 
+static NSURL *SFHere(NSData *b) {
+	NSString *p = [NSURL resourceValuesForKeys:@[NSURLPathKey] fromBookmarkData:b][NSURLPathKey];
+	NSRange r = [p rangeOfString:@"/Data/Application/"];
+	if (r.location == NSNotFound || p.length <= NSMaxRange(r) + 37) return nil;
+	NSString *here = [NSHomeDirectory() stringByAppendingPathComponent:[p substringFromIndex:NSMaxRange(r) + 37]];
+	if ([here isEqualToString:p] || ![NSFileManager.defaultManager fileExistsAtPath:here]) return nil;
+	NSLog(@"[TidalSideloadFix] bookmark %@ moved to this container", p.lastPathComponent);
+	return [NSURL fileURLWithPath:here];
+}
+
+typedef NSURL *(*SFResolveIMP)(id, SEL, NSData *, NSURLBookmarkResolutionOptions, NSURL *, BOOL *, NSError **);
+typedef NSURL *(*SFInitResolveIMP)(NS_RELEASES_ARGUMENT id, SEL, NSData *, NSURLBookmarkResolutionOptions, NSURL *, BOOL *, NSError **) NS_RETURNS_RETAINED;
+static SFResolveIMP orig_resolve;
+static SFInitResolveIMP orig_initResolve;
+static NSURL *SFResolved(NSURL *u, NSData *b, BOOL *stale) {
+	if (u || !b) return u;
+	u = SFHere(b);
+	if (u && stale) *stale = YES;
+	return u;
+}
+static NSURL *hook_resolve(id self, SEL _cmd, NSData *b, NSURLBookmarkResolutionOptions o, NSURL *rel, BOOL *stale, NSError **err) {
+	return SFResolved(orig_resolve(self, _cmd, b, o, rel, stale, err), b, stale);
+}
+static NS_RETURNS_RETAINED NSURL *hook_initResolve(NS_RELEASES_ARGUMENT id self, SEL _cmd, NSData *b, NSURLBookmarkResolutionOptions o, NSURL *rel, BOOL *stale, NSError **err) {
+	return SFResolved(orig_initResolve(self, _cmd, b, o, rel, stale, err), b, stale);
+}
+
 __attribute__((constructor)) static void SFSideloadFix(void) {
 	_dyld_register_func_for_add_image(SFRebind);
 	Method m = class_getInstanceMethod(NSFileManager.class, @selector(containerURLForSecurityApplicationGroupIdentifier:));
@@ -99,6 +126,9 @@ __attribute__((constructor)) static void SFSideloadFix(void) {
 	Method t = class_getInstanceMethod(NSClassFromString(@"AVAssetDownloadURLSession"), sel), base = class_getInstanceMethod(NSURLSession.class, sel);
 	if (base) orig_baseAssetTask = (SFAssetTaskIMP)method_setImplementation(base, (IMP)hook_baseAssetTask);
 	if (t && t != base) orig_assetTask = (SFAssetTaskIMP)method_setImplementation(t, (IMP)hook_assetTask);
+	SEL rs = @selector(URLByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:), is = @selector(initByResolvingBookmarkData:options:relativeToURL:bookmarkDataIsStale:error:);
+	orig_resolve = (SFResolveIMP)method_setImplementation(class_getClassMethod(NSURL.class, rs), (IMP)hook_resolve);
+	orig_initResolve = (SFInitResolveIMP)method_setImplementation(class_getInstanceMethod(NSURL.class, is), (IMP)hook_initResolve);
 
 	// Now Playing taps open the profile's App ID, which isn't installed under that name: point them at our real bundle id
 	void *mr = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_LAZY);
