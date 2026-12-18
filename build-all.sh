@@ -61,6 +61,18 @@ if wapp=$(unzip -Z1 "$out" | grep -m1 -E '^Payload/[^/]+\.app/Watch/[^/]+\.app/I
 	(cd "$tmp" && zip -q -r "$out" "$wapp")
 fi
 unzip -o -q "$out" 'Payload/*/Info.plist' -d "$tmp"
+exe=$(python3 -c 'import glob, os, plistlib, sys; f = glob.glob(sys.argv[1] + "/Payload/*.app/Info.plist")[0]; print(os.path.relpath(os.path.dirname(f), sys.argv[1]) + "/" + plistlib.load(open(f, "rb"))["CFBundleExecutable"])' "$tmp")
+unzip -o -q "$out" "$exe" -d "$tmp"
+# TIDAL hides the lyrics button in offline mode: that one branch becomes a jump
+python3 - "$tmp/$exe" <<'PY'
+import sys
+d = bytearray(open(sys.argv[1], 'rb').read())
+old = bytes.fromhex('086b6838c8000036f70318aaf5031aaa33008052ba0355f8')
+i = d.find(old)
+if i < 0 or d.find(old, i + 1) >= 0: sys.exit(print('offline lyrics button patch: pattern not found', file=sys.stderr))
+d[i + 4:i + 8] = bytes.fromhex('06000014')
+open(sys.argv[1], 'wb').write(d)
+PY
 python3 - "$tmp" <<'PY'
 import glob, plistlib, sys
 f = glob.glob(sys.argv[1] + '/Payload/*.app/Info.plist')[0]
@@ -70,7 +82,7 @@ p['UIFileSharingEnabled'] = True
 p['LSSupportsOpeningDocumentsInPlace'] = True
 plistlib.dump(p, open(f, 'wb'), fmt=plistlib.FMT_BINARY)
 PY
-(cd "$tmp" && zip -q "$out" Payload/*/Info.plist)
+(cd "$tmp" && zip -q "$out" Payload/*/Info.plist "$exe")
 
 # Rootless jailbreak deb. Substrate and ElleKit load DynamicLibraries alphabetically, so A_, B_, ... keep the
 # order above (TidalCore strips the prefix). No SideloadFix: an App Store install isn't re-signed.
