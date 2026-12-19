@@ -272,6 +272,7 @@
 "Translation Position" = "번역 위치";
 "Below Lyrics" = "가사 아래";
 "Above Lyrics" = "가사 위";
+"Show on Current Line Only" = "현재 줄에서만 표시";
 "Translations: Musixmatch, NAVER VIBE, NetEase, Perigee AI (English songs to Korean)" = "번역: Musixmatch, NAVER VIBE, NetEase, Perigee AI (영어 노래의 한국어 번역)";
 "Spicy Lyrics Key" = "Spicy Lyrics 키";
 "Key rejected (%@). In the dashboard, client access must allow \"No origin header\"." = "키가 거절됐어요 (%@). 대시보드의 client access에서 \"No origin header\"를 허용해야 해요.";

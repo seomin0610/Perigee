@@ -501,7 +501,7 @@ static UIViewPropertyAnimator *RLEase(NSTimeInterval d, void (^animations)(void)
 	UIView *_mainBox, *_bgBox, *_trBox;
 	NSArray<RLSyl *> *_tr;
 	CGFloat _bgH, _trH, _trPad, _size, _blur, _sub;
-	BOOL _above;
+	BOOL _above, _pop;
 }
 
 static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y), v.frame.size }; }
@@ -513,6 +513,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 		_sub = RLBool(@"dimSub", YES) ? 0.6 : 1;
 		BOOL rise = RLBool(@"rise", YES);
 		_above = RLNum(@"trPos", 0) > 0;
+		_pop = _above && RLBool(@"trPop", NO);
 		_mainBox = [[UIView alloc] init];
 		_mainBox.userInteractionEnabled = NO;
 		_main = [[RLBlock alloc] initWithSyls:line.main font:RLLyricFont(RLFontMain, size) width:width right:line.right in:_mainBox y:0 rise:rise];
@@ -532,7 +533,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 		if (_tr.count) [self addTr:width];
 		[self placeBoxes];
 		self.layer.anchorPoint = CGPointMake(line.right ? 1 : 0, 0.5);
-		self.bounds = CGRectMake(0, 0, width, _main.height + _trH);
+		self.bounds = CGRectMake(0, 0, width, self.height);
 		self.alpha = 0.7;
 		self.transform = CGAffineTransformMakeScale(0.96, 0.96);
 	}
@@ -546,13 +547,17 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 	_trBox.userInteractionEnabled = NO;
 	_trBlock = [[RLBlock alloc] initWithSyls:_tr font:RLLyricFont(RLFontTr, trSize) width:width right:_line.right in:_trBox y:0 rise:0];
 	_trBox.frame = CGRectMake(0, 0, width, _trBlock.height);
-	_trBox.alpha = _sub;
+	_trBox.alpha = [self trAlpha];
 	[self addSubview:_trBox];
 	_trH = _trPad + _trBlock.height;
 }
 
+- (CGFloat)trAlpha { return _pop && !_active ? 0 : _sub; }
+
+- (CGFloat)trShown { return _pop && !_active ? 0 : _trH; }
+
 - (void)placeBoxes {
-	CGFloat top = _above ? _trH : 0;
+	CGFloat top = _above ? [self trShown] : 0;
 	RLMoveY(_mainBox, top);
 	RLMoveY(_bgBox, top + _main.height + _bgH - _bgBlock.height);
 	RLMoveY(_trBox, _above ? 0 : _main.height + (_active ? _bgH : 0) + _trPad);
@@ -584,7 +589,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 	box.alpha = 0;
 	RLEase(0.5, ^{
 		[self placeBoxes];
-		box.alpha = self->_sub;
+		box.alpha = [self trAlpha];
 	});
 	return YES;
 }
@@ -625,14 +630,15 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 		self.transform = active ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.96, 0.96);
 	} completion:nil];
 	if (!active) { [_main fadeOut]; [_bgBlock fadeOut]; [_trBlock fadeOut]; }
-	UIView *bg = _bgBox;
-	if (bg || _trBox) RLEase(0.5, ^{
+	UIView *bg = _bgBox, *tr = _trBox;
+	if (bg || tr) RLEase(0.5, ^{
 		bg.alpha = active ? self->_sub : 0;
+		tr.alpha = [self trAlpha];
 		[self placeBoxes];
 	});
 }
 
-- (CGFloat)height { return _main.height + _trH + (_active ? _bgH : 0); }
+- (CGFloat)height { return _main.height + [self trShown] + (_active ? _bgH : 0); }
 @end
 
 #pragma mark - Instrumental break dots
@@ -875,11 +881,21 @@ static double RLSmooth(double p) {
 	}
 	UISegmentedControl *trPos = [[UISegmentedControl alloc] initWithItems:@[ RLL(@"Below"), RLL(@"Above") ]];
 	trPos.selectedSegmentIndex = RLNum(@"trPos", 0) > 0;
-	[trPos addAction:[UIAction actionWithHandler:^(UIAction *a) {
-		RLSet(@"trPos", @(((UISegmentedControl *)a.sender).selectedSegmentIndex));
-		RLSettingsChanged(@"trPos");
-	}] forControlEvents:UIControlEventValueChanged];
 	[self row:RLL(@"Translation Position") control:trPos];
+	[self toggle:@"trPop" title:RLL(@"Show on Current Line Only") def:NO];
+	UIView *pop = _stack.arrangedSubviews.lastObject;
+	pop.hidden = !trPos.selectedSegmentIndex;
+	pop.alpha = !pop.hidden;
+	[trPos addAction:[UIAction actionWithHandler:^(UIAction *a) {
+		NSInteger above = ((UISegmentedControl *)a.sender).selectedSegmentIndex;
+		RLSet(@"trPos", @(above));
+		RLSettingsChanged(@"trPos");
+		[UIView animateWithDuration:0.35 delay:0 usingSpringWithDamping:1 initialSpringVelocity:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+			pop.hidden = !above;
+			pop.alpha = above;
+			[pop.superview layoutIfNeeded];
+		} completion:nil];
+	}] forControlEvents:UIControlEventValueChanged];
 	UITextField *spicy = [UITextField new];
 	spicy.placeholder = @"sl_pk_…";
 	spicy.text = [RLDefaults stringForKey:@"rl.spicyKey"];

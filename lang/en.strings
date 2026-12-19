@@ -317,6 +317,7 @@
 "Translation Position" = "Translation Position";
 "Below Lyrics" = "Below Lyrics";
 "Above Lyrics" = "Above Lyrics";
+"Show on Current Line Only" = "Show on Current Line Only";
 "Translations: Musixmatch, NAVER VIBE, NetEase, Perigee AI (English songs to Korean)" = "Translations: Musixmatch, NAVER VIBE, NetEase, Perigee AI (English songs to Korean)";
 "Spicy Lyrics Key" = "Spicy Lyrics Key";
 "Key rejected (%@). In the dashboard, client access must allow \"No origin header\"." = "Key rejected (%@). In the dashboard, client access must allow \"No origin header\".";

@@ -68,6 +68,8 @@ static UIViewController *RLTopVC(void) {
 			      @"set": ^(id v) { RLSettingsChanged(@"trLang"); } },
 			   @{ @"type": @"choice", @"key": @"rl.trPos", @"default": @0, @"title": RLL(@"Translation Position"), @"options": @[ @[ @0, RLL(@"Below Lyrics") ], @[ @1, RLL(@"Above Lyrics") ] ], @"visible": trOn,
 			      @"set": ^(id v) { RLSettingsChanged(@"trPos"); } },
+			   @{ @"type": @"switch", @"key": @"rl.trPop", @"default": @NO, @"title": RLL(@"Show on Current Line Only"), @"visible": ^BOOL { return trOn() && RLNum(@"trPos", 0) > 0; },
+			      @"set": ^(id v) { RLSettingsChanged(@"trPop"); } },
 		   ],
 		   @"footer": RLL(@"Translations: Musixmatch, NAVER VIBE, NetEase, Perigee AI (English songs to Korean)") },
 		@{ @"header": @"Spicy Lyrics", @"items": @[
