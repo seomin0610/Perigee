@@ -308,8 +308,7 @@ static void LLDrawBackdrop(CGSize size, UIImage *backdrop) {
 	[backdrop drawInRect:CGRectMake((size.width - d.width) / 2, (size.height - d.height) / 2, d.width, d.height)];
 }
 
-static void LLDrawText(CGSize size, NSString *now, NSString *next, NSInteger dots) {
-	if (!now && dots < 0) return;
+static void LLDrawText(CGSize size, NSString *now, NSString *tr, NSString *next, NSInteger dots) {
 	CGFloat margin = size.width * 0.08;
 	CGSize box = CGSizeMake(size.width - 2 * margin, CGFLOAT_MAX);
 	NSMutableParagraphStyle *para = [NSMutableParagraphStyle new];
@@ -318,18 +317,21 @@ static void LLDrawText(CGSize size, NSString *now, NSString *next, NSInteger dot
 	NSAttributedString *(^text)(NSString *, CGFloat, UIFontWeight, CGFloat) = ^(NSString *s, CGFloat pt, UIFontWeight weight, CGFloat alpha) {
 		return [[NSAttributedString alloc] initWithString:s ?: @"" attributes:@{ NSFontAttributeName: [UIFont systemFontOfSize:pt weight:weight], NSForegroundColorAttributeName: [UIColor colorWithWhite:1 alpha:alpha], NSKernAttributeName: @(-0.02 * pt), NSParagraphStyleAttributeName: para }];
 	};
-	NSAttributedString *big, *small;
-	CGFloat font = size.width * 0.09, bh, sh, gap;
+	NSAttributedString *big, *mid, *small;
+	CGFloat font = size.width * 0.09, bh, th, sh, tgap, gap;
 	for (;; font *= 0.9) {
 		big = text(now, font, UIFontWeightBold, 1);
+		mid = text(tr, font * 0.62, UIFontWeightSemibold, 0.8);
 		small = text(next, font * 0.6, UIFontWeightSemibold, 0.45);
 		bh = dots >= 0 ? round(font * 1.235) : now.length ? ceil([big boundingRectWithSize:box options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.height) : 0;
+		th = tr.length ? ceil([mid boundingRectWithSize:box options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.height) : 0;
 		sh = next.length ? ceil([small boundingRectWithSize:box options:NSStringDrawingUsesLineFragmentOrigin context:nil].size.height) : 0;
-		gap = bh && sh ? font * 0.5 : 0;
-		if (bh + gap + sh <= size.height * 0.7 || font < size.width * 0.04) break;
+		tgap = bh && th ? font * 0.2 : 0;
+		gap = (bh || th) && sh ? font * 0.5 : 0;
+		if (bh + tgap + th + gap + sh <= size.height * 0.7 || font < size.width * 0.04) break;
 	}
 	// the lock screen fits the clip to its width, clock over the top and controls over the bottom
-	CGFloat y = size.height * 0.55 - (bh + gap + sh) / 2;
+	CGFloat y = size.height * 0.55 - (bh + tgap + th + gap + sh) / 2;
 	if (dots >= 0) {
 		CGFloat d = round(font * 0.42), step = d + round(d * 0.6);
 		for (NSInteger k = 0; k < 3; k++) {
@@ -338,7 +340,8 @@ static void LLDrawText(CGSize size, NSString *now, NSString *next, NSInteger dot
 		}
 	} else
 		[big drawWithRect:CGRectMake(margin, y, box.width, bh) options:NSStringDrawingUsesLineFragmentOrigin context:nil];
-	[small drawWithRect:CGRectMake(margin, y + bh + gap, box.width, sh) options:NSStringDrawingUsesLineFragmentOrigin context:nil];
+	[mid drawWithRect:CGRectMake(margin, y + bh + tgap, box.width, th) options:NSStringDrawingUsesLineFragmentOrigin context:nil];
+	[small drawWithRect:CGRectMake(margin, y + bh + tgap + th + gap, box.width, sh) options:NSStringDrawingUsesLineFragmentOrigin context:nil];
 }
 
 static CGContextRef LLContext(void *data, size_t W, size_t H, size_t row, BOOL opaque) {
@@ -487,7 +490,7 @@ static void LLRender(NSUInteger gen, NSURL *(^make)(void), void (^done)(id art))
 	});
 }
 
-id LLCard(NSDictionary *info, NSString *now, NSString *next, NSInteger dots, double at, BOOL shown) {
+id LLCard(NSDictionary *info, NSString *now, NSString *tr, NSString *next, NSInteger dots, double at, BOOL shown) {
 	NSString *title = info[MPMediaItemPropertyTitle];
 	MPMediaItemArtwork *artwork = LLAs(info[MPMediaItemPropertyArtwork], MPMediaItemArtwork.class);
 	if (!gCards) {
@@ -515,28 +518,28 @@ id LLCard(NSDictionary *info, NSString *now, NSString *next, NSInteger dots, dou
 			});
 		}
 	}
-	NSString *key = [NSString stringWithFormat:@"%ld\n%@\n%@", (long)dots, now ?: @"\x01", next];
+	NSString *key = [NSString stringWithFormat:@"%ld\n%@\n%@\n%@", (long)dots, now ?: @"\x01", tr ?: @"", next];
 	id card = gCards[key];
 	if (!card) {
 		gCards[key] = NSNull.null;
-		BOOL plain = !now && dots < 0, moving = !plain && LLOn(@"moving");
-		UIImage *cover = [artwork imageWithSize:plain ? CGSizeMake(1280, 1280) : CGSizeMake(200, 200)];
+		BOOL moving = LLOn(@"moving");
+		UIImage *cover = [artwork imageWithSize:CGSizeMake(200, 200)];
 		LLRender(gen, ^NSURL * {
 			static NSUInteger blurGen;
 			static UIImage *blurred;
 			static NSArray<UIImage *> *frames;
-			if (!plain && (blurGen != gen || (!blurred && cover))) {
+			if (blurGen != gen || (!blurred && cover)) {
 				blurGen = gen;
 				blurred = LLBlurred(cover);
 				frames = nil;
 			}
 			if (!moving) return LLClip(960, 1280, 1, 1, ^(CGSize s, NSInteger f) {
-				LLDrawBackdrop(s, plain ? cover : blurred);
-				LLDrawText(s, now, next, dots);
+				LLDrawBackdrop(s, blurred);
+				LLDrawText(s, now, tr, next, dots);
 			});
 			if (!frames) frames = LLMoving(blurred);
 			NSArray<UIImage *> *loop = frames;
-			UIImage *overlay = LLBitmap(960, 1280, NO, ^(CGSize s) { LLDrawText(s, now, next, dots); });
+			UIImage *overlay = LLBitmap(960, 1280, NO, ^(CGSize s) { LLDrawText(s, now, tr, next, dots); });
 			NSInteger phase = (NSInteger)(fmod(at, (double)kMoveFrames / kMoveFPS) * kMoveFPS) % kMoveFrames;
 			return LLClip(960, 1280, kMoveFrames, kMoveFPS, ^(CGSize s, NSInteger f) {
 				[loop[(f + phase) % kMoveFrames] drawInRect:(CGRect){ CGPointZero, s }];

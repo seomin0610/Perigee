@@ -17,7 +17,7 @@
 - (void)close { [self dismissViewControllerAnimated:YES completion:nil]; }
 
 - (NSArray<NSString *> *)keysIn:(NSInteger)section {
-	if (section == 0) return !LLOn(@"lyrics") || !LLArtAvailable() ? @[ @"lyrics" ] : LLOn(@"full") ? @[ @"lyrics", @"full", @"moving" ] : @[ @"lyrics", @"full" ];
+	if (section == 0) return !LLOn(@"lyrics") || !LLArtAvailable() ? @[ @"lyrics" ] : LLOn(@"full") ? @[ @"lyrics", @"full", @"tr", @"moving" ] : @[ @"lyrics", @"full" ];
 	if (section == 1) return LLOn(@"art") && LLArtAvailable() ? @[ @"art", @"artTidal", @"artApple" ] : @[ @"art" ];
 	return @[ @"cache" ];
 }
@@ -44,6 +44,7 @@
 	NSDictionary *names = @{
 		@"lyrics": LLL(@"Lock Screen Lyrics"),
 		@"full": LLL(@"Full-Screen Lyrics"),
+		@"tr": LLL(@"Translation"),
 		@"moving": LLL(@"Moving Background"),
 		@"art": LLL(@"Animated Artwork"),
 		@"artTidal": LLL(@"TIDAL Video Covers"),
@@ -51,7 +52,7 @@
 	};
 	cell.textLabel.text = names[key];
 	cell.selectionStyle = UITableViewCellSelectionStyleNone;
-	if (([key hasPrefix:@"art"] && ![key isEqualToString:@"art"]) || [key isEqualToString:@"full"] || [key isEqualToString:@"moving"]) cell.indentationLevel = 1;
+	if (([key hasPrefix:@"art"] && ![key isEqualToString:@"art"]) || [key isEqualToString:@"full"] || [key isEqualToString:@"tr"] || [key isEqualToString:@"moving"]) cell.indentationLevel = 1;
 	UISwitch *sw = [UISwitch new];
 	sw.on = LLOn(key);
 	sw.enabled = ![key hasPrefix:@"art"] || LLArtAvailable();
@@ -86,14 +87,17 @@
 		LLSend(YES);
 	};
 	BOOL (^artShown)(void) = ^BOOL { return LLOn(@"art") && LLArtAvailable(); };
+	BOOL (^fullShown)(void) = ^BOOL { return LLOn(@"lyrics") && LLOn(@"full") && LLArtAvailable(); };
 	return @[
 		@{ @"items": @[
 			   @{ @"type": @"switch", @"key": @"ll.lyrics", @"default": @YES, @"title": LLL(@"Lock Screen Lyrics"),
 			      @"set": ^(id v) { LLSend(YES); } },
 			   @{ @"type": @"switch", @"key": @"ll.full", @"default": @NO, @"title": LLL(@"Full-Screen Lyrics"),
 			      @"indent": @YES, @"visible": ^BOOL { return LLOn(@"lyrics") && LLArtAvailable(); }, @"set": ^(id v) { LLSend(YES); } },
+			   @{ @"type": @"switch", @"key": @"ll.tr", @"default": @YES, @"title": LLL(@"Translation"), @"indent": @YES,
+			      @"visible": fullShown, @"set": ^(id v) { LLSend(YES); } },
 			   @{ @"type": @"switch", @"key": @"ll.moving", @"default": @NO, @"title": LLL(@"Moving Background"), @"indent": @YES,
-			      @"visible": ^BOOL { return LLOn(@"lyrics") && LLOn(@"full") && LLArtAvailable(); }, @"set": ^(id v) {
+			      @"visible": fullShown, @"set": ^(id v) {
 				      LLArtReset(NO);
 				      LLSend(YES);
 			      } },

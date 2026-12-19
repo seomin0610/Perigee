@@ -13,6 +13,7 @@ static const NSUInteger kMaxChars = 30;
 @property (nonatomic) double start, end;
 @property (nonatomic, copy) NSArray<NSString *> *words;
 @property (nonatomic, copy) NSArray<NSNumber *> *starts;
+@property (nonatomic) id src;
 @end
 @implementation LLLine
 @end
@@ -44,6 +45,7 @@ static NSArray<LLLine *> *LLFromRL(NSString *title) {
 	NSMutableArray<LLLine *> *out = [NSMutableArray array];
 	for (id l in lines) {
 		LLLine *line = [LLLine new];
+		line.src = l;
 		line.start = [[l valueForKey:@"start"] doubleValue];
 		line.end = [[l valueForKey:@"end"] doubleValue];
 		NSMutableArray *words = [NSMutableArray array], *starts = [NSMutableArray array];
@@ -227,11 +229,17 @@ static id LLCardAt(NSDictionary *info, double t) {
 		sungTo = MAX(sungTo, lines[j].end);
 	}
 	NSString *(^text)(NSInteger) = ^NSString *(NSInteger k) { return k >= 0 && k < n ? LLJoin(lines[k].words) : @""; };
+	NSString *(^tr)(NSInteger) = ^NSString *(NSInteger k) {
+		id src = lines[k].src;
+		if (!LLOn(@"tr") || ![src respondsToSelector:NSSelectorFromString(@"trText")]) return nil;
+		NSString *s = [[src valueForKey:@"trText"] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+		return s.length ? s : nil;
+	};
 	double now = CACurrentMediaTime();
-	if (i + 1 < n) LLCard(info, text(i + 1), text(i + 2), -1, now + lines[i + 1].start - t, NO);
-	if (brk >= 0) return LLCard(info, nil, text(brk), MIN((NSInteger)((t - from) * 6 / (lines[brk].start - from)), 6), now, YES);
-	if (i < 0 || (i == n - 1 && t > lines[i].end + 2.5)) return LLCard(info, nil, @"", -1, now, YES);
-	return LLCard(info, text(i), text(i + 1), -1, now, YES);
+	if (i + 1 < n) LLCard(info, text(i + 1), tr(i + 1), text(i + 2), -1, now + lines[i + 1].start - t, NO);
+	if (brk >= 0) return LLCard(info, nil, nil, text(brk), MIN((NSInteger)((t - from) * 6 / (lines[brk].start - from)), 6), now, YES);
+	if (i < 0 || (i == n - 1 && t > lines[i].end + 2.5)) return nil;
+	return LLCard(info, text(i), tr(i), text(i + 1), -1, now, YES);
 }
 
 static NSDictionary *LLOut(NSDictionary *info, NSString *line, NSDictionary *art, id card, double t) {

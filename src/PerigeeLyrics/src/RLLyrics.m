@@ -8,6 +8,12 @@
 @implementation RLSyl
 @end
 @implementation RLLine
+// LockLyrics reads this by KVC
+- (NSString *)trText {
+	NSMutableString *s = [NSMutableString string];
+	for (RLSyl *y in RLTrFor(self)) [s appendString:y.text ?: @""];
+	return s;
+}
 @end
 
 static id RLAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }

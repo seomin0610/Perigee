@@ -35,7 +35,7 @@ BOOL LLArtAvailable(void);
 void LLArtReset(BOOL files);
 unsigned long long LLArtCacheBytes(void);
 NSString *LLTallKey(void);
-id LLCard(NSDictionary *info, NSString *now, NSString *next, NSInteger dots, double at, BOOL shown);
+id LLCard(NSDictionary *info, NSString *now, NSString *tr, NSString *next, NSInteger dots, double at, BOOL shown);
 void LLCardInto(NSMutableDictionary *d, id card);
 
 void LLSettingsInit(void);
