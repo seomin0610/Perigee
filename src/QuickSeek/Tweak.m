@@ -411,6 +411,10 @@ static AVURLAsset *QSHeadAsset(NSString *uri) {
 
 static NSUInteger gGen;
 static BOOL gWaitsSaved, gWaits;
+static _Atomic(const void *) gHeldItem;
+static _Atomic double gHeldAt;
+static _Atomic unsigned gHeldGen;
+static double QSVirtual(const void *item);
 
 static BOOL QSBegin(AVPlayer *player, AVPlayerItem *item, CMTime time, void (^done)(BOOL), BOOL start) {
 	NSString *uri = QSURI(item);
@@ -419,6 +423,7 @@ static BOOL QSBegin(AVPlayer *player, AVPlayerItem *item, CMTime time, void (^do
 	atomic_store(&gGateAt, NAN);
 	if (!CMTIME_IS_NUMERIC(time)) return NO;
 	double t = CMTimeGetSeconds(time), begin = QSNow(), lead = gLead;
+	BOOL top = start && !t;
 	__block QSSong *s = QSCurrentSong();
 	if (start && (!s || ![s->uri isEqualToString:uri])) dispatch_sync(gQueue, ^{ s = QSBuild(uri); });
 	CMTimebaseRef tb = item.timebase;
@@ -434,12 +439,12 @@ static BOOL QSBegin(AVPlayer *player, AVPlayerItem *item, CMTime time, void (^do
 	else if (player.muted || player.externalPlaybackActive || QSAirPlay()) skip = @"AirPlay or muted";
 	else if (t < 0 || (isfinite(dur) ? t + lead + 1 > dur : !start)) skip = @"too close to the end";
 	else if (QSLoad(s)) asset = s->asset, track = s->track;
-	else if (!start || !(asset = QSHeadAsset(uri)) || !(track = QSTrack(asset))) skip = @"still downloading";
+	else if (!top || !(asset = QSHeadAsset(uri)) || !(track = QSTrack(asset))) skip = @"still downloading";
 	if (!skip && !gEngine.isRunning) QSEngineUp(YES);
 	if (!skip && !gEngine.isRunning) skip = @"no audio engine";
-	NSString *what = start ? @"start" : [NSString stringWithFormat:@"seek %.2f", t];
+	NSString *what = top ? @"start" : [NSString stringWithFormat:@"%@ %.2f", start ? @"resume" : @"seek", t];
 	if (skip) {
-		QSLog(@"%@: %@, plain %@", what, skip, start ? @"start" : @"seek");
+		QSLog(@"%@: %@, plain %@", what, skip, start ? @"play" : @"seek");
 		return NO;
 	}
 	double from = MAX(0, t - kPre);
@@ -469,10 +474,10 @@ static BOOL QSBegin(AVPlayer *player, AVPlayerItem *item, CMTime time, void (^do
 	atomic_init(&b->first, NAN);
 	atomic_init(&b->state, QSWarm);
 	atomic_init(&b->stop, false);
-	size_t need = b->pre + (size_t)((start ? lead + s->lat + kFade + 0.05 : 0.15) * kRate);
+	size_t need = b->pre + (size_t)((top ? lead + s->lat + kFade + 0.05 : 0.15) * kRate);
 	BOOL more = QSFill(b, out, from, need);
-	if (atomic_load(&b->filled) < (start ? need : b->pre + 1)) {
-		QSLog(@"%@: %@ (%.2f s decoded, %@)", what, start ? @"too little of the song here" : @"nothing decoded", atomic_load(&b->filled) / kRate, reader.error.localizedDescription);
+	if (atomic_load(&b->filled) < (top ? need : b->pre + 1)) {
+		QSLog(@"%@: %@ (%.2f s decoded, %@)", what, top ? @"too little of the song here" : @"nothing decoded", atomic_load(&b->filled) / kRate, reader.error.localizedDescription);
 		for (unsigned c = 0; c < kCh; c++) free(b->pcm[c]);
 		free(b);
 		return NO;
@@ -497,7 +502,7 @@ static BOOL QSBegin(AVPlayer *player, AVPlayerItem *item, CMTime time, void (^do
 		[player setRate:rate time:CMTimeMakeWithSeconds(b->tp, 1000000) atHostTime:CMTimeMakeWithSeconds(b->at, 1000000000)];
 	} @catch (NSException *e) {
 		player.automaticallyWaitsToMinimizeStalling = gWaits, gWaitsSaved = NO;
-		QSLog(@"%@: scheduled start refused (%@), plain %@", what, e.reason, start ? @"start" : @"seek");
+		QSLog(@"%@: scheduled start refused (%@), plain %@", what, e.reason, start ? @"play" : @"seek");
 		[reader cancelReading];
 		for (unsigned c = 0; c < kCh; c++) free(b->pcm[c]);
 		free(b);
@@ -554,6 +559,7 @@ static void QSCancel(NSString *why) {
 
 static BOOL QSEnter(AVPlayer *player, AVPlayerItem *item, CMTime time, id done, id obj, SEL sel) {
 	if (tDepth++) return NO;
+	atomic_store(&gHeldItem, NULL);
 	QSLog(@"%@ %@ %.2f (was %.2f)", NSStringFromClass([obj class]), NSStringFromSelector(sel), CMTimeGetSeconds(time), item ? CMTimeGetSeconds(orig_itemTime(item, @selector(currentTime))) : NAN);
 	QSTrace(player);
 	return QSBegin(player, item, time, done, NO);
@@ -567,21 +573,49 @@ static BOOL QSStart(id player) {
 	atomic_fetch_add(&gStarting, 1);
 	__block BOOL ok = NO;
 	dispatch_block_create_with_qos_class(DISPATCH_BLOCK_ENFORCE_QOS_CLASS, QOS_CLASS_USER_INTERACTIVE, 0, ^{
-		ok = !tDepth++ && QSBegin(p, p.currentItem, kCMTimeZero, nil, YES);
+		CMTime t = orig_itemTime(p.currentItem, @selector(currentTime));
+		double held = atomic_load(&gHeldAt);
+		if (atomic_exchange(&gHeldItem, NULL) == (__bridge const void *)p.currentItem && CMTimeGetSeconds(t) >= 0.05) t = CMTimeMakeWithSeconds(held, 1000000);
+		ok = !tDepth++ && QSBegin(p, p.currentItem, CMTimeGetSeconds(t) >= 0.05 ? t : kCMTimeZero, nil, YES);
 		tDepth--;
 	})();
 	atomic_fetch_sub(&gStarting, 1);
 	return ok;
 }
 
+// Paused before the handoff, AVPlayer sits at the handoff point: report the heard time until the seek back lands (~0.5 s when paused).
+static unsigned QSHold(const void *item, double heard) {
+	if (isnan(heard)) return 0;
+	unsigned gen = atomic_fetch_add(&gHeldGen, 1) + 1;
+	atomic_store(&gHeldAt, heard);
+	atomic_store(&gHeldItem, item);
+	return gen;
+}
+
+static void QSSeekBack(AVPlayer *p, double heard, unsigned gen) {
+	if (!gen) return;
+	const void *item = (__bridge const void *)p.currentItem;
+	tDepth++;
+	[p seekToTime:CMTimeMakeWithSeconds(heard, 1000000) toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero completionHandler:^(BOOL finished) {
+		const void *mine = item;
+		if (atomic_load(&gHeldGen) == gen) atomic_compare_exchange_strong(&gHeldItem, &mine, NULL);
+	}];
+	tDepth--;
+	QSLog(@"paused at %.2f before the handoff, TIDAL put back there", heard);
+}
+
 static void (*orig_setRate)(AVPlayer *, SEL, float);
 static void hook_setRate(AVPlayer *self, SEL _cmd, float rate) {
 	QSBridge *b = atomic_load(&gCur);
+	double heard = NAN;
+	unsigned gen = 0;
 	if (b && b->item == (__bridge const void *)self.currentItem && atomic_load(&b->state) != QSDone) {
 		if (rate > 0 && fabsf(rate - self.rate) < 0.001f && QSNow() < b->at) return QSLog(@"seek %.2f: kept the scheduled start, TIDAL asked for rate %.1f", b->t, rate);
+		if (rate <= 0) gen = QSHold(b->item, heard = QSVirtual(b->item));
 		QSCancel([NSString stringWithFormat:@"TIDAL set rate %.1f", rate]);
 	}
 	orig_setRate(self, _cmd, rate);
+	QSSeekBack(self, heard, gen);
 }
 
 static void (*orig_p1)(AVPlayer *, SEL, CMTime);
@@ -660,7 +694,7 @@ static NSString *QSL(NSString *en) {
 
 static double QSVirtual(const void *item) {
 	QSBridge *b = atomic_load(&gCur);
-	if (!b || b->item != item || atomic_load(&b->state) == QSDone) return NAN;
+	if (!b || b->item != item || atomic_load(&b->state) == QSDone) return item && atomic_load(&gHeldItem) == item ? atomic_load(&gHeldAt) : NAN;
 	double now = QSNow(), back = atomic_load(&b->handoff);
 	if (!isnan(back) && now >= back) return NAN;
 	return MIN(b->tp + b->shift, b->t + MAX(0.0, now - b->start));
@@ -671,19 +705,19 @@ static id hook_addPeriodic(AVPlayer *self, SEL _cmd, CMTime interval, dispatch_q
 	if (!block) return orig_addPeriodic(self, _cmd, interval, queue, block);
 	__weak AVPlayer *weak = self;
 	return orig_addPeriodic(self, _cmd, interval, queue, ^(CMTime time) {
-		double v = atomic_load(&gCur) ? QSVirtual((__bridge const void *)weak.currentItem) : NAN;
+		double v = QSVirtual((__bridge const void *)weak.currentItem);
 		block(isnan(v) ? time : CMTimeMakeWithSeconds(v, 1000000));
 	});
 }
 
 static CMTime (*orig_playerTime)(AVPlayer *, SEL);
 static CMTime hook_playerTime(AVPlayer *self, SEL _cmd) {
-	double v = atomic_load(&gCur) ? QSVirtual((__bridge const void *)self.currentItem) : NAN;
+	double v = QSVirtual((__bridge const void *)self.currentItem);
 	return isnan(v) ? orig_playerTime(self, _cmd) : CMTimeMakeWithSeconds(v, 1000000);
 }
 
 static CMTime hook_itemTime(AVPlayerItem *self, SEL _cmd) {
-	double v = atomic_load(&gCur) ? QSVirtual((__bridge const void *)self) : NAN;
+	double v = QSVirtual((__bridge const void *)self);
 	return isnan(v) ? orig_itemTime(self, _cmd) : CMTimeMakeWithSeconds(v, 1000000);
 }
 
@@ -740,7 +774,12 @@ __attribute__((constructor)) static void QSInit(void) {
 		dispatch_async(dispatch_get_main_queue(), ^{
 			QSAddPlayer(p);
 			QSBridge *b = atomic_load(&gCur);
-			if (p && p.rate == 0 && b && b->item == (__bridge const void *)p.currentItem) QSCancel(@"TIDAL paused");
+			if (p && p.rate == 0 && b && b->item == (__bridge const void *)p.currentItem) {
+				double heard = QSVirtual(b->item);
+				unsigned gen = QSHold(b->item, heard);
+				QSCancel(@"TIDAL paused");
+				QSSeekBack(p, heard, gen);
+			}
 			if (QSPlaying() || !gEngine.isRunning || atomic_load(&gStarting)) return;
 			dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
 				if (QSPlaying() || !gEngine.isRunning || atomic_load(&gStarting)) return;

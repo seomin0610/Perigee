@@ -1501,8 +1501,9 @@ static void hook_play(AVPlayer *self, SEL _cmd) {
 	int replays = atomic_exchange(&gReplays, 0);
 	if (replays) TTALog(@"tap: %d chunks replayed while paused", replays);
 	BOOL v1 = objc_getAssociatedObject(item, &kURIKey) != nil;
-	if (item.timebase && self.rate == 0 && v1) TTAWatchResume(self, item.timebase);
 	static __thread BOOL inside;
+	if (!inside && !self.rate && CMTimeGetSeconds(item.currentTime) >= 0.05 && objc_getAssociatedObject(item, &kTrackKey) && gStart && gStart(self)) return;
+	if (item.timebase && self.rate == 0 && v1) TTAWatchResume(self, item.timebase);
 	if (!v1 || inside) return orig_play(self, _cmd);
 	if (self.rate > 0 && self.timeControlStatus == AVPlayerTimeControlStatusPlaying) return;
 	if (self.rate > 0 || CMTimeGetSeconds(item.currentTime) >= 0.05) return orig_play(self, _cmd);
