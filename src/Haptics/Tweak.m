@@ -49,10 +49,11 @@ static BOOL HTHasCore(void) {
 }
 static BOOL HTApple(void) { return !HTHasCore() || [NSUserDefaults.standardUserDefaults boolForKey:kAppleKey]; }
 static BOOL HTOwn(void) { return HTOn() && !HTApple(); }
-static BOOL HTHandoff(void) { return [[NSUserDefaults.standardUserDefaults objectForKey:kHandoffKey] ?: @YES boolValue]; }
-static BOOL HTSendISRC(void) {
-	return HTOn() && (HTApple() || (HTHandoff() && UIApplication.sharedApplication.applicationState != UIApplicationStateActive));
-}
+typedef NS_ENUM(NSInteger, HTAwayMode) { HTAwayOwn, HTAwayApple, HTAwayOff };
+static HTAwayMode HTAway(void) { return [[NSUserDefaults.standardUserDefaults objectForKey:kHandoffKey] ?: @(HTAwayApple) integerValue]; }
+static BOOL HTOnScreen(void) { return UIApplication.sharedApplication.applicationState == UIApplicationStateActive; }
+static BOOL HTSendISRC(void) { return HTOn() && (HTApple() || (HTAway() == HTAwayApple && !HTOnScreen())); }
+static BOOL HTOwnNow(void) { return HTOwn() && (HTOnScreen() || HTAway() == HTAwayOwn); }
 
 NSString *HTL(NSString *en) {
 	static NSString *(*core)(NSString *);
@@ -356,7 +357,7 @@ static NSMutableArray<id<CHHapticPatternPlayer>> *gLive;
 static dispatch_source_t gTimer;
 static NSString *gTrack;
 static NSData *gTaps, *gLevels;
-static double gSlot, gFailedAt, gUntil = -1;
+static double gSlot, gFailedAt, gUntil = -1, gSentTo = -1, gSentFrom, gSentAt;
 static NSUInteger gNext;
 static NSInteger gLoad;
 
@@ -606,6 +607,7 @@ static BOOL HTEngine(void) {
 		});
 	};
 	engine.stoppedHandler = ^(CHHapticEngineStoppedReason reason) {
+		HTLog(@"engine stopped, reason %ld", (long)reason);
 		dispatch_async(dispatch_get_main_queue(), ^{
 			gRumble = nil;
 			[gLive removeAllObjects];
@@ -623,6 +625,31 @@ static BOOL HTEngine(void) {
 static BOOL HTPlay(id<CHHapticPatternPlayer> p) {
 	NSError *e;
 	return p && ([p startAtTime:CHHapticTimeImmediate error:&e] || ([gEngine startAndReturnError:&e] && [p startAtTime:CHHapticTimeImmediate error:&e]));
+}
+
+static NSDictionary *HTAhap(NSString *type, double at, double duration, float power, float sharpness) {
+	NSMutableDictionary *e = [@{ @"Time": @(at), @"EventType": type,
+	                             @"EventParameters": @[ @{ @"ParameterID": @"HapticIntensity", @"ParameterValue": @(power) },
+	                                                    @{ @"ParameterID": @"HapticSharpness", @"ParameterValue": @(sharpness) } ] } mutableCopy];
+	if (duration > 0) e[@"EventDuration"] = @(duration);
+	return @{ @"Event": e };
+}
+
+// system sound vibration with a "Pattern" key is played by audiomxd as AHAP, also for apps in the background;
+// it plays one pattern at a time (a second one fails 'busy'), so each one replaces the last
+static void HTVibrate(NSArray *pattern) {
+	static void (*vibe)(UInt32, UInt32, NSDictionary *);
+	static void (*stop)(UInt32);
+	if (!vibe) vibe = (void (*)(UInt32, UInt32, NSDictionary *))dlsym(RTLD_DEFAULT, "AudioServicesPlaySystemSoundWithVibration");
+	if (!stop) stop = (void (*)(UInt32))dlsym(RTLD_DEFAULT, "AudioServicesStopSystemSound");
+	if (stop) stop(4095);
+	if (vibe && pattern.count) vibe(4095, 0, @{ @"Version": @1, @"Pattern": pattern, @"Intensity": @1 });
+}
+
+static void HTVibeStop(void) {
+	if (gSentTo < 0) return;
+	gSentTo = -1;
+	HTVibrate(nil);
 }
 
 static CHHapticEventParameter *HTParam(CHHapticEventParameterID ident, float v) { return [[CHHapticEventParameter alloc] initWithParameterID:ident value:v]; }
@@ -657,6 +684,43 @@ static void HTRumble(NSArray<CHHapticParameterCurveControlPoint *> *points) {
 		HTLog(@"rumble level refused: %@", e);
 }
 
+static void HTOffScreen(double now, double rate, double k, NSInteger follow) {
+	// each swap costs audiomxd a few ms (sometimes ~80 ms) before the new pattern starts, so swap rarely
+	if (gSentTo >= 0 && now < gSentTo - 0.5 && fabs(now - gSentFrom - (CACurrentMediaTime() - gSentAt) * rate) < 0.1) return;
+	double until = now + 4;
+	NSMutableArray<NSDictionary *> *pattern = [NSMutableArray array];
+	const HTTap *taps = gTaps.bytes;
+	NSUInteger count = gTaps.length / sizeof(HTTap), lo = 0, hi = count;
+	while (lo < hi) {
+		NSUInteger mid = (lo + hi) / 2;
+		if (taps[mid].time < now - 0.08) lo = mid + 1;
+		else hi = mid;
+	}
+	for (NSUInteger i = lo; i < count && taps[i].time < until; i++) {
+		HTTap t = taps[i];
+		if (follow == 2 && t.kind == HTSnare) continue;
+		float power = fmin(1, t.strength * k * (t.kind == HTKick ? 1 : 0.8));
+		double at = (t.time - now) / rate, end = at + (t.kind == HTKick ? 0.08 : 0.05);
+		if (at >= 0) [pattern addObject:HTAhap(@"HapticTransient", at, 0, power, t.sharpness)];
+		if (power >= 0.5f && end > 0) [pattern addObject:HTAhap(@"HapticContinuous", MAX(0, at), end - MAX(0, at), power * 0.8f, t.kind == HTKick ? 0 : 0.5f)];
+	}
+	const float *levels = gLevels.bytes;
+	NSUInteger slots = gLevels.length / sizeof(float);
+	if (follow != 1 && gSlot > 0 && now >= 0)
+		for (NSUInteger i = (NSUInteger)(now / gSlot), n = 0; n < 128 && i * gSlot < until; i++, n++) {
+			double a = MAX(i * gSlot, now), b = MIN((i + 1) * gSlot, until);
+			float level = i < slots ? fmin(1, levels[i] * k * 0.6) : 0;
+			if (b > a && level >= 0.02f) [pattern addObject:HTAhap(@"HapticContinuous", (a - now) / rate, (b - a) / rate, level, 0.1f)];
+		}
+	static BOOL said;
+	if (!said) HTLog(@"off screen: haptics through system sound vibration");
+	said = YES;
+	HTVibrate(pattern);
+	gSentTo = until;
+	gSentFrom = now;
+	gSentAt = CACurrentMediaTime();
+}
+
 static AVPlayer *HTPlayer(void) {
 	for (AVPlayer *p in gPlayers)
 		if (p.rate > 0 && !p.muted && !p.currentItem.presentationSize.width) return p;
@@ -664,6 +728,7 @@ static AVPlayer *HTPlayer(void) {
 }
 
 static void HTStop(void) {
+	HTVibeStop();
 	if (gTimer) dispatch_source_cancel(gTimer);
 	gTimer = nil;
 	gUntil = -1;
@@ -683,7 +748,7 @@ static double HTKaraokeDelay(void) {
 
 static void HTTick(void) {
 	AVPlayer *p = HTPlayer();
-	if (!p || !HTOwn() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return HTStop();
+	if (!p || !HTOwnNow()) return HTStop();
 	static __weak AVPlayer *followed;
 	if (p != followed) HTLog(@"following %@ %p at %.2f s", p.class, p, CMTimeGetSeconds(p.currentTime));
 	followed = p;
@@ -693,6 +758,7 @@ static void HTTick(void) {
 	double now = CMTimeGetSeconds(p.currentTime) + kLead - HTKaraokeDelay(), rate = p.rate;
 	if (!gTaps || ![track isEqualToString:gTrack] || p.timeControlStatus != AVPlayerTimeControlStatusPlaying || !isfinite(now)) {
 		gUntil = -1;
+		HTVibeStop();
 		return HTRumble(nil);
 	}
 	const HTTap *taps = gTaps.bytes;
@@ -701,6 +767,13 @@ static void HTTick(void) {
 		for (gNext = 0; gNext < count && taps[gNext].time < now; gNext++);
 	double end = now + 0.15, k = [[NSUserDefaults.standardUserDefaults objectForKey:kStrengthKey] ?: @1 doubleValue];
 	NSInteger follow = [NSUserDefaults.standardUserDefaults integerForKey:kFollowKey];
+	// iOS mutes CoreHaptics for backgrounded apps without an error (audiomxd AVHapticServer)
+	if (!HTOnScreen()) {
+		gUntil = -1;
+		HTOffScreen(now, rate, k, follow);
+		return HTRumble(nil);
+	}
+	HTVibeStop();
 	NSMutableArray<CHHapticEvent *> *events = [NSMutableArray array];
 	for (; gNext < count && taps[gNext].time < end; gNext++) {
 		HTTap t = taps[gNext];
@@ -739,7 +812,7 @@ static void HTTick(void) {
 }
 
 static void HTWake(void) {
-	if (gTimer || !HTOwn() || !HTPlayer() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive || !HTEngine()) return;
+	if (gTimer || !HTOwnNow() || !HTPlayer() || !HTEngine()) return;
 	AVAudioSession *session = AVAudioSession.sharedInstance;
 	HTLog(@"playing along: %@, output latency %.0f ms", session.currentRoute.outputs.firstObject.portType, session.outputLatency * 1000);
 	gTimer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
@@ -790,8 +863,9 @@ static NSString *HTOwnStatus(void) {
 	                : gLoad == HTLoading ? HTL(@"This song: analysing…")
 	                : gLoad == HTFailed ? HTL(@"This song: couldn't get its audio")
 	                : [NSString stringWithFormat:HTL(@"This song: %lu taps"), (unsigned long)(gTaps.length / sizeof(HTTap))];
-	if (!HTHandoff()) return [now stringByAppendingString:HTL(@"\nPlays while TIDAL is on screen.")];
-	return [now stringByAppendingString:HTL(@"\nOff screen: Apple haptic tracks take over.")];
+	return HTAway() == HTAwayApple ? [now stringByAppendingString:HTL(@"\nOff screen: Apple haptic tracks take over.")]
+	     : HTAway() == HTAwayOff   ? [now stringByAppendingString:HTL(@"\nPlays while TIDAL is on screen.")]
+	                               : now;
 }
 
 static NSString *HTStatus(void) {
@@ -862,7 +936,8 @@ static void HTAddSettingsEntry(UIViewController *vc) {
 		   @"options": @[ @[ @0, HTL(@"Everything") ], @[ @1, HTL(@"Beat") ], @[ @2, HTL(@"Bass") ] ] },
 		@{ @"type": @"slider", @"key": kStrengthKey, @"default": @1, @"title": HTL(@"Strength"), @"visible": own,
 		   @"min": @0, @"max": @2, @"step": @0.05, @"neutral": @1, @"icons": @[ @"iphone", @"iphone.radiowaves.left.and.right" ], @"format": ^NSString *(double v) { return [NSString stringWithFormat:@"%.0f%%", v * 100]; } },
-		@{ @"type": @"switch", @"key": kHandoffKey, @"default": @YES, @"title": HTL(@"Apple Haptics Off Screen"), @"visible": own, @"set": ^(id v) { HTApply(); } },
+		@{ @"type": @"choice", @"key": kHandoffKey, @"default": @(HTAwayApple), @"title": HTL(@"Off Screen"), @"visible": own,
+		   @"options": @[ @[ @(HTAwayOwn), HTL(@"Song Analysis") ], @[ @(HTAwayApple), HTL(@"Apple Haptic Tracks") ], @[ @(HTAwayOff), HTL(@"Off") ] ], @"set": ^(id v) { HTApply(); } },
 		@{ @"type": @"action", @"title": HTL(@"Vibrations Preview"), @"visible": own, @"set": ^{ HTShowPreview(); } },
 		@{ @"type": @"action", @"title": HTL(@"Secondary Login"), @"set": ^{ if (login) login(); },
 		   @"visible": ^BOOL { return own() && login && user && !user(); } },

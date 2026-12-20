@@ -110,8 +110,8 @@
 "This song: analysing…" = "This song: analysing…";
 "This song: couldn't get its audio" = "This song: couldn't get its audio";
 "This song: %lu taps" = "This song: %lu taps";
-"\nPlays while TIDAL is on screen." = "\nPlays while TIDAL is on screen.";
 "\nOff screen: Apple haptic tracks take over." = "\nOff screen: Apple haptic tracks take over.";
+"\nPlays while TIDAL is on screen." = "\nPlays while TIDAL is on screen.";
 "Song analysis needs TidalCore; using Apple haptic tracks." = "Song analysis needs TidalCore; using Apple haptic tracks.";
 "Source" = "Source";
 "Song Analysis" = "Song Analysis";
@@ -121,7 +121,7 @@
 "Beat" = "Beat";
 "Bass" = "Bass";
 "Strength" = "Strength";
-"Apple Haptics Off Screen" = "Apple Haptics Off Screen";
+"Off Screen" = "Off Screen";
 "Vibrations Preview" = "Vibrations Preview";
 "Over-ear" = "Over-ear";
 "In-ear" = "In-ear";
