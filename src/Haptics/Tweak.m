@@ -148,17 +148,104 @@ static void HTCheck(NSString *isrc, NSString *title) {
 	((void (*)(id, SEL, NSString *, id))objc_msgSend)(m, sel_registerName("checkHapticTrackAvailabilityForMediaMatchingCode:completionHandler:"), isrc, done);
 }
 
-static NSDictionary *HTWithISRC(NSDictionary *info) {
-	if (!kISRCKey || info[kISRCKey] || !HTSendISRC()) return info;
-	NSString *isrc = HTMatch(info)[0];
-	if (!isrc) return info;
-	HTCheck(isrc, info[MPMediaItemPropertyTitle]);
-	NSMutableDictionary *d = [info mutableCopy];
-	d[kISRCKey] = isrc;
-	return d;
+static NSData *HTGet(NSString *url, NSDictionary *headers, NSInteger *status) {
+	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:[NSURL URLWithString:url] cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:15];
+	req.allHTTPHeaderFields = headers;
+	__block NSData *out;
+	__block NSInteger code = 0;
+	dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+	[[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *d, NSURLResponse *r, NSError *e) {
+		code = [r isKindOfClass:NSHTTPURLResponse.class] ? ((NSHTTPURLResponse *)r).statusCode : 0;
+		out = code == 200 ? d : nil;
+		dispatch_semaphore_signal(sem);
+	}] resume];
+	dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC));
+	if (status) *status = code;
+	return out;
+}
+
+static NSString *HTFirst(NSData *d, NSString *pattern) {
+	NSString *s = d ? [[NSString alloc] initWithData:d encoding:NSUTF8StringEncoding] : nil;
+	NSRange r = s ? [s rangeOfString:pattern options:NSRegularExpressionSearch] : NSMakeRange(NSNotFound, 0);
+	return r.location == NSNotFound ? nil : [s substringWithRange:r];
+}
+
+static NSString *HTAppleToken(BOOL fresh) {
+	NSString *t = fresh ? nil : [NSUserDefaults.standardUserDefaults stringForKey:@"ht.amToken"];
+	if (t) return t;
+	NSDictionary *ua = @{ @"User-Agent": @"Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Mobile/15E148 Safari/604.1" };
+	NSString *js = HTFirst(HTGet(@"https://music.apple.com/us/search", ua, NULL), @"/assets/index~[A-Za-z0-9_-]+\\.js");
+	t = js ? HTFirst(HTGet([@"https://music.apple.com" stringByAppendingString:js], ua, NULL), @"eyJ0[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+") : nil;
+	if (t) [NSUserDefaults.standardUserDefaults setObject:t forKey:@"ht.amToken"];
+	else HTLog(@"Apple Music token not found");
+	return t;
+}
+
+static NSString *HTStorefront(void) {
+	for (NSURLQueryItem *i in [NSURLComponents componentsWithURL:gTidalReq.URL resolvingAgainstBaseURL:NO].queryItems)
+		if ([i.name isEqualToString:@"countryCode"] && i.value.length == 2) return i.value.lowercaseString;
+	NSString *r = NSLocale.currentLocale.countryCode;
+	return r.length == 2 ? r.lowercaseString : @"us";
+}
+
+static NSString *kStoreKey;
+static NSMutableDictionary<NSString *, id> *gAppleIds;
+
+static NSNumber *HTAppleSong(NSString *isrc, double dur, NSString *store) {
+	NSString *url = [NSString stringWithFormat:@"https://amp-api.music.apple.com/v1/catalog/%@/songs?filter%%5Bisrc%%5D=%@&extend=hasHaptics", store, isrc];
+	NSData *d = nil;
+	for (int i = 0; i < 2 && !d; i++) {
+		NSString *t = HTAppleToken(i > 0);
+		if (!t) return nil;
+		NSInteger status = 0;
+		d = HTGet(url, @{ @"Authorization": [@"Bearer " stringByAppendingString:t], @"Origin": @"https://music.apple.com" }, &status);
+		if (!d && status != 401 && status != 403) return nil;
+	}
+	for (NSDictionary *s in HTAs(HTAs(d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil, NSDictionary.class)[@"data"], NSArray.class)) {
+		NSDictionary *a = HTAs(HTAs(s, NSDictionary.class)[@"attributes"], NSDictionary.class);
+		NSString *sid = HTAs(s[@"id"], NSString.class);
+		double ms = [HTAs(a[@"durationInMillis"], NSNumber.class) doubleValue];
+		if (sid.longLongValue && [HTAs(a[@"hasHaptics"], NSNumber.class) boolValue] && [HTAs(a[@"isrc"], NSString.class) caseInsensitiveCompare:isrc] == NSOrderedSame && (!dur || !ms || fabs(ms / 1000 - dur) <= 2))
+			return @(sid.longLongValue);
+	}
+	return nil;
 }
 
 static void HTLearn(NSArray<NSArray *> *found);
+
+static void HTAskApple(NSString *isrc, double dur, NSString *title) {
+	gAppleIds[isrc] = @"";
+	NSString *store = HTStorefront();
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		NSNumber *song = HTAppleSong(isrc, dur, store);
+		HTLog(@"%@ %@: Apple song with haptics in %@: %@", title, isrc, store, song ?: @"none, sending the ISRC");
+		dispatch_async(dispatch_get_main_queue(), ^{
+			gAppleIds[isrc] = song ?: NSNull.null;
+			HTLearn(@[]);
+		});
+	});
+}
+
+static NSDictionary *HTWithISRC(NSDictionary *info) {
+	if (!kISRCKey || info[kISRCKey] || (kStoreKey && info[kStoreKey]) || !HTSendISRC()) return info;
+	NSArray *m = HTMatch(info);
+	NSString *isrc = [m[0] uppercaseString];
+	if (!isrc) return info;
+	double dur = [info[MPMediaItemPropertyPlaybackDuration] doubleValue] ?: [m[1] doubleValue];
+	id song = kStoreKey ? gAppleIds[isrc] : NSNull.null;
+	if (!song) HTAskApple(isrc, dur, info[MPMediaItemPropertyTitle]);
+	if (![song isKindOfClass:NSNumber.class] && song != NSNull.null) return info;
+	NSMutableDictionary *d = [info mutableCopy];
+	if (song == NSNull.null) {
+		HTCheck(isrc, info[MPMediaItemPropertyTitle]);
+		d[kISRCKey] = isrc;
+	} else {
+		gChecked = isrc;
+		gAvailable = @YES;
+		d[kStoreKey] = song;
+	}
+	return d;
+}
 static void HTResend(NSDictionary *info);
 
 static void hook_setInfo(MPNowPlayingInfoCenter *self, SEL _cmd, NSDictionary *info) {
@@ -189,7 +276,7 @@ static void HTLearn(NSArray<NSArray *> *found) {
 		if (i == NSNotFound) [list addObject:e];
 		else if (![list[i][2] length]) list[i] = e;
 	}
-	if (!gInfo || !kISRCKey || gInfo[kISRCKey]) return;
+	if (!gInfo || !kISRCKey || gInfo[kISRCKey] || (kStoreKey && gInfo[kStoreKey])) return;
 	NSDictionary *with = HTWithISRC(gInfo);
 	if (with != gInfo) HTResend(with);
 }
@@ -587,6 +674,13 @@ static void HTStop(void) {
 	[gLive removeAllObjects];
 }
 
+static double HTKaraokeDelay(void) {
+	static double (*delay)(void);
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ delay = (double (*)(void))dlsym(RTLD_DEFAULT, "KRDelay"); });
+	return delay ? delay() : 0;
+}
+
 static void HTTick(void) {
 	AVPlayer *p = HTPlayer();
 	if (!p || !HTOwn() || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return HTStop();
@@ -596,7 +690,7 @@ static void HTTick(void) {
 	NSString *track = HTMatch(gInfo)[2];
 	if ([track length] && (![track isEqualToString:gTrack] || (gLoad == HTFailed && CACurrentMediaTime() - gFailedAt > 30))) HTLoad(track);
 	if (gLoad == HTReady && [track isEqualToString:gTrack]) HTAhead();
-	double now = CMTimeGetSeconds(p.currentTime) + kLead, rate = p.rate;
+	double now = CMTimeGetSeconds(p.currentTime) + kLead - HTKaraokeDelay(), rate = p.rate;
 	if (!gTaps || ![track isEqualToString:gTrack] || p.timeControlStatus != AVPlayerTimeControlStatusPlaying || !isfinite(now)) {
 		gUntil = -1;
 		return HTRumble(nil);
@@ -660,9 +754,10 @@ static void HTApply(void) {
 	HTWake();
 	if (!gInfo || !kISRCKey) return;
 	if (HTSendISRC()) return HTLearn(@[]);
-	if (!gInfo[kISRCKey]) return;
+	if (!gInfo[kISRCKey] && !(kStoreKey && gInfo[kStoreKey])) return;
 	NSMutableDictionary *d = [gInfo mutableCopy];
 	[d removeObjectForKey:kISRCKey];
+	if (kStoreKey) [d removeObjectForKey:kStoreKey];
 	HTResend(d);
 }
 
@@ -676,7 +771,8 @@ static NSString *HTAppleStatus(void) {
 	if (!kISRCKey) return HTL(@"Needs iOS 18");
 	if (!HTOn()) return nil;
 	if (!gInfo) return HTL(@"Nothing playing");
-	if (!gInfo[kISRCKey]) return HTL(@"This song: not identified (no ISRC)");
+	if (!gInfo[kISRCKey] && !(kStoreKey && gInfo[kStoreKey]))
+		return [gAppleIds[[HTMatch(gInfo)[0] uppercaseString] ?: @""] isEqual:@""] ? HTL(@"This song: checking…") : HTL(@"This song: not identified (no ISRC)");
 	if (!gAvailable) return HTL(@"This song: checking…");
 	return gAvailable.boolValue ? HTL(@"This song: haptics available")
 	                            : HTL(@"This song: Apple has no haptics for it");
@@ -785,6 +881,9 @@ __attribute__((constructor)) static void HTInit(void) {
 	if (NSClassFromString(@"TTCore") && ![NSUserDefaults.standardUserDefaults boolForKey:@"tt.TidalHaptics.enabled"]) return HTLog(@"turned off in TidalCore's settings");
 	NSString *const *k = (NSString *const *)dlsym(RTLD_DEFAULT, "MPNowPlayingInfoPropertyInternationalStandardRecordingCode");
 	kISRCKey = k ? *k : nil;
+	NSString *const *sk = (NSString *const *)dlsym(RTLD_DEFAULT, "MPNowPlayingInfoPropertyiTunesStoreIdentifier");
+	kStoreKey = sk ? *sk : nil;
+	gAppleIds = [NSMutableDictionary dictionary];
 	gByTitle = [NSMutableDictionary dictionary];
 	gAsked = [NSMutableSet set];
 	gPlayers = [NSHashTable weakObjectsHashTable];
