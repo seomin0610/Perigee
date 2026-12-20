@@ -31,6 +31,7 @@ src/HeadphoneEQ/TidalHeadphoneEQ.dylib
 src/Loudness/TidalLoudness.dylib
 src/Cache/TidalCache.dylib
 src/LiquidTab/TidalLiquidTab.dylib
+src/Design/TidalDesign.dylib
 src/Haptics/TidalHaptics.dylib
 src/Core/TidalCore.dylib
 "

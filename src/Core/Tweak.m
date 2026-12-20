@@ -107,6 +107,8 @@ static NSArray<NSArray *> *TTTweaks(void) {
 		   TTL(@"Find songs by their Korean names"), @NO, @"ks." ],
 		@[ @"TidalLiquidTab", TTL(@"Liquid Glass Tab Bar"), @"LTSettings", @"dock.rectangle", @YES,
 		   TTL(@"iOS 26 floating tab bar"), @NO, @"lt." ],
+		@[ @"TidalDesign", TTL(@"Design"), @"AHSettings", @"paintbrush", @YES,
+		   TTL(@"Restyles TIDAL screens"), @YES, @"ah." ],
 		@[ @"TidalPrivacy", TTL(@"Privacy"), @"PVSettings", @"hand.raised", @YES,
 		   TTL(@"Blocks TIDAL's trackers"), @YES, @"tt.privacy." ],
 		@[ @"TidalOffline", TTL(@"Offline Download"), @"OFSettings", @"arrow.down.circle", @YES,

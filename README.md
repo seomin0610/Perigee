@@ -13,6 +13,7 @@ Perigee for TIDAL
 | [Haptics](src/Haptics) | Apple Music Haptics for TIDAL |
 | [KoreanSearch](src/KoreanSearch) | Find songs by their Korean titles |
 | [LiquidTab](src/LiquidTab) | The iOS 26 system tab bar |
+| [Design](src/Design) | Apple Music style album page |
 | [Privacy](src/Privacy) | Blocks TIDAL's trackers |
 | [Offline](src/Offline) | Offline downloads from v1 or v2 |
 | [Loudness](src/Loudness) | Same volume from song to song |
