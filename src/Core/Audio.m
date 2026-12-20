@@ -1545,11 +1545,26 @@ static void TTAClaim(AVPlayerItem *item) {
 }
 @end
 
+static void TTALogLead(AVPlayer *player) {
+	__weak AVPlayer *weak = player;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+		AVPlayer *p = weak;
+		unsigned n = atomic_load(&gDiagN);
+		if (!p || p.rate <= 0 || !n) return;
+		TTADiag d = gDiag[(n - 1) % 512];
+		double cur = CMTimeGetSeconds(p.currentTime), now = TTANow();
+		if (!isfinite(d.time) || !isfinite(cur) || now - d.host > 1) return;
+		AVAudioSession *s = AVAudioSession.sharedInstance;
+		TTALog(@"tap runs %.0f ms ahead of the player clock on %@, output latency %.0f ms", (d.time - cur + now - d.host) * 1000, s.currentRoute.outputs.firstObject.portType, s.outputLatency * 1000);
+	});
+}
+
 static void (*orig_play)(AVPlayer *, SEL);
 static void hook_play(AVPlayer *self, SEL _cmd) {
 	AVPlayerItem *item = self.currentItem;
 	TTAClaim(item);
 	TTAPaused(self, false);
+	if (objc_getAssociatedObject(item, &kURIKey)) TTALogLead(self);
 	if (item && (objc_getAssociatedObject(item, &kURIKey) || objc_getAssociatedObject(item, &kMetaKey))) TTADeliver(item, YES);
 	int replays = atomic_exchange(&gReplays, 0);
 	if (replays) TTALog(@"tap: %d chunks replayed while paused", replays);
