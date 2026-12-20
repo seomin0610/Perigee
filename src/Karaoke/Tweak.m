@@ -17,6 +17,8 @@ static _Atomic(int) gKey;
 static _Atomic(double) gShiftDelay;
 static _Atomic(float) gLevel = 1;
 static _Atomic(int) gUsing;
+static _Atomic(double) gDelay;
+static _Atomic(void *) gDelayFrom;
 
 void KRLog(NSString *fmt, ...) {
 	va_list args;
@@ -40,6 +42,7 @@ BOOL KROn(void) {
 int KRUsing(void) { return atomic_load(&gUsing); }
 int KRKey(void) { return atomic_load(&gKey); }
 double KRShiftDelay(void) { return atomic_load(&gShiftDelay); }
+double KRDelay(void) { return atomic_load(&gDelay); }
 
 static float KRLevel(id v) { return (v ? [v floatValue] : 100) / 100; }
 
@@ -232,6 +235,8 @@ static void KRShift(KRTap *t, float **p, unsigned stride, size_t n) {
 
 static void KRFree(void *ctx) {
 	KRTap *t = ctx;
+	void *mine = t;
+	if (atomic_compare_exchange_strong(&gDelayFrom, &mine, NULL)) atomic_store(&gDelay, 0);
 	if (t->au && !t->broken) KRIsolatorGive((KRSpare){ t->au, t->rate, t->latency, t->max });
 	else if (t->au) AudioUnitUninitialize(t->au), AudioComponentInstanceDispose(t->au);
 	if (t->shifter) AudioUnitUninitialize(t->shifter), AudioComponentInstanceDispose(t->shifter);
@@ -313,6 +318,9 @@ static void KRProcess(void *ctx, float **p, unsigned stride, size_t n, BOOL star
 	}
 	KRVoice(t, p, stride, n, time);
 	KRShift(t, p, stride, n);
+	if (!isfinite(time)) return;
+	atomic_store(&gDelayFrom, t);
+	atomic_store(&gDelay, (t->au && !t->broken && t->dsp.level > 0 ? t->latency : 0) + (t->shifter && !t->shiftBroken && t->key ? t->shiftDelay : 0));
 }
 
 static BOOL KRWantsV1(void) { return YES; }
