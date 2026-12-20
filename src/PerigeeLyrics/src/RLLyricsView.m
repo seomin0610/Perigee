@@ -14,6 +14,7 @@ static NSString *RLTrimEnd(NSString *s) {
 @interface RLSlot : NSObject {
 @public
 	RLSyl *syl;
+	NSUInteger at;
 	NSString *text;
 	CGFloat textWidth, advance;
 	CGRect rect;
@@ -167,6 +168,10 @@ static void RLPlace(RLPiece *p, CGFloat dx, CGFloat dy, CGFloat sc, CGFloat glow
 	UIView *_box;
 	CGFloat _y0, _width, _rowH, _lineH, _blur;
 	NSArray<NSArray<RLSlot *> *> *_moving;
+	NSArray<RLSlot *> *_ruby;
+	NSArray<NSArray<RLSlot *> *> *_rubyOver;
+	NSDictionary *_rubyAttrs;
+	RLTextView *_rubyBase, *_rubyHi;
 }
 
 static NSMutableArray<RLSlot *> *RLMeasure(NSArray<RLSyl *> *syls, NSDictionary *attrs, CGFloat width, NSSet<RLSyl *> *letters) {
@@ -190,6 +195,7 @@ static NSMutableArray<RLSlot *> *RLMeasure(NSArray<RLSyl *> *syls, NSDictionary 
 	void (^add)(RLSyl *, NSUInteger, NSString *, NSUInteger, CGFloat) = ^(RLSyl *syl, NSUInteger at, NSString *text, NSUInteger from, CGFloat w) {
 		RLSlot *s = [RLSlot new];
 		s->syl = syl;
+		s->at = at;
 		s->text = RLTrimEnd(text);
 		CGFloat x0 = CTLineGetOffsetForStringIndex(line, at, NULL), x1 = CTLineGetOffsetForStringIndex(line, at + s->text.length, NULL), base = CTLineGetOffsetForStringIndex(line, from, NULL);
 		s->textWidth = ceil(x1 - x0);
@@ -302,17 +308,55 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 		if (RLRowWidth(last) <= width) { [rows[n - 2] removeLastObject]; rows[n - 1] = last; }
 	}
 
-	CGFloat rowH = round(font.pointSize * 1.235), lineH = ceil(font.lineHeight), y = 0;
+	NSMutableArray *rubies = [NSMutableArray array];
+	NSUInteger offset = 0;
+	for (RLSyl *s in syls) {
+		for (NSArray *r in s.ruby) [rubies addObject:@[ @(offset + [r[0] unsignedIntegerValue]), r[1], r[2] ]];
+		offset += s.text.length;
+	}
+	UIFont *rubyFont = [font fontWithSize:round(font.pointSize * 0.45)];
+	CGFloat rowH = round(font.pointSize * 1.235), lineH = ceil(font.lineHeight), y = 0, rubyH = rubies.count ? ceil(rubyFont.lineHeight * 0.85) : 0;
 	for (NSArray<NSArray<RLSlot *> *> *row in rows) {
 		x = right ? width - RLRowWidth(row) : 0;
 		for (NSArray<RLSlot *> *w in row)
 			for (RLSlot *s in w) {
-				s->rect = CGRectMake(x, y + (rowH - lineH) / 2, s->textWidth, lineH);
+				s->rect = CGRectMake(x, y + rubyH + (rowH - lineH) / 2, s->textWidth, lineH);
 				x += s->advance;
 			}
-		y += rowH;
+		y += rowH + rubyH;
 	}
 	_height = y;
+	if (rubies.count) {
+		_rubyAttrs = @{ NSFontAttributeName: rubyFont };
+		RLSlot *(^slotAt)(NSUInteger) = ^RLSlot *(NSUInteger g) {
+			for (RLSlot *s in self->_slots)
+				if (g >= s->at && g < s->at + MAX(1, s->text.length)) return s;
+			return nil;
+		};
+		CGFloat (^xAt)(RLSlot *, NSUInteger) = ^CGFloat(RLSlot *s, NSUInteger g) {
+			return s->rect.origin.x + [[s->text substringToIndex:MIN(g - s->at, s->text.length)] sizeWithAttributes:attrs].width;
+		};
+		NSMutableArray<RLSlot *> *ruby = [NSMutableArray array];
+		NSMutableArray<NSArray<RLSlot *> *> *over = [NSMutableArray array];
+		for (NSArray *r in rubies) {
+			NSUInteger g = [r[0] unsignedIntegerValue], end = g + [r[1] unsignedIntegerValue];
+			RLSlot *a = slotAt(g), *b = slotAt(end - 1);
+			if (!a) continue;
+			CGFloat x0 = xAt(a, g), x1 = b && b->rect.origin.y == a->rect.origin.y ? xAt(b, end) : a->rect.origin.x + a->textWidth;
+			RLSlot *s = [RLSlot new];
+			s->text = r[2];
+			CGFloat w = [s->text sizeWithAttributes:_rubyAttrs].width;
+			s->rect = CGRectMake(round((x0 + x1 - w) / 2), a->rect.origin.y - (rowH - lineH) / 2 - rubyH, w, rubyH);
+			s->textWidth = w;
+			[ruby addObject:s];
+			NSMutableArray<RLSlot *> *covered = [NSMutableArray array];
+			for (RLSlot *m in _slots)
+				if (m->at < end && m->at + MAX(1, m->text.length) > g) [covered addObject:m];
+			[over addObject:covered];
+		}
+		_ruby = ruby;
+		_rubyOver = over;
+	}
 
 	_ay = 0.3 * lineH;
 	_glow = [[UIView alloc] initWithFrame:CGRectMake(-kPad, y0 - kPad, width + 2 * kPad, y + 2 * kPad)];
@@ -390,10 +434,39 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 	_pieces = pieces;
 	for (RLPiece *p in pieces)
 		if (p->shine) [_box insertSubview:p->shine aboveSubview:_glow];
+	if (_ruby.count) {
+		CGRect r = CGRectMake(-kPad, -kPad, _width + 2 * kPad, y + 2 * kPad);
+		_rubyBase = text(_ruby, 0.3, r);
+		_rubyHi = text(_ruby, 1, r);
+		NSMutableDictionary *dim = [_rubyBase.attrs mutableCopy], *lit = [_rubyHi.attrs mutableCopy];
+		[dim addEntriesFromDictionary:_rubyAttrs];
+		[lit addEntriesFromDictionary:_rubyAttrs];
+		[dim removeObjectForKey:NSKernAttributeName];
+		[lit removeObjectForKey:NSKernAttributeName];
+		_rubyBase.attrs = dim, _rubyHi.attrs = lit;
+		_rubyHi.frame = CGRectOffset(r, kPad, kPad);
+		CALayer *mask = [CALayer layer];
+		mask.frame = _rubyHi.bounds;
+		for (RLSlot *s in _ruby) {
+			s->wipe = [CAGradientLayer layer];
+			s->wipe.frame = CGRectOffset(s->rect, -r.origin.x, -r.origin.y);
+			s->wipe.startPoint = CGPointMake(0, 0.5);
+			s->wipe.endPoint = CGPointMake(1, 0.5);
+			s->wipe.colors = @[ (id)UIColor.whiteColor.CGColor, (id)UIColor.whiteColor.CGColor, (id)UIColor.clearColor.CGColor, (id)UIColor.clearColor.CGColor ];
+			RLSetWipe(s, s->p);
+			s->wipe.opacity = s->o;
+			[mask addSublayer:s->wipe];
+		}
+		_rubyHi.layer.mask = mask;
+		_rubyBase.blur = _rubyHi.blur = _blur;
+		[_box insertSubview:_rubyBase belowSubview:_glow];
+		[_glow addSubview:_rubyHi];
+	}
 }
 
 - (void)setBlur:(CGFloat)blur {
 	_blur = blur;
+	_rubyBase.blur = _rubyHi.blur = blur;
 	for (RLPiece *p in _pieces) p->base.blur = p->hi.blur = blur;
 }
 
@@ -401,6 +474,11 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 	if (drawn == _drawn) return;
 	_drawn = drawn;
 	if (drawn && !_pieces) [self build];
+	for (RLTextView *v in _rubyBase ? @[ _rubyBase, _rubyHi ] : @[]) {
+		v.hidden = !drawn;
+		if (drawn) [v setNeedsDisplay];
+		else v.layer.contents = nil;
+	}
 	for (RLPiece *p in _pieces)
 		for (RLTextView *v in p->shine ? @[ p->base, p->hi, p->shine ] : @[ p->base, p->hi ]) {
 			v.hidden = !drawn;
@@ -427,6 +505,13 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 		if (p != s->p) { s->p = p; RLSetWipe(s, p); }
 		if (o != s->o) RLSetOn(s, o, style < 2);
 	}
+	[_ruby enumerateObjectsUsingBlock:^(RLSlot *s, NSUInteger i, BOOL *stop) {
+		CGFloat p = 0, o = 0;
+		for (RLSlot *m in self->_rubyOver[i]) p += m->p, o = MAX(o, m->o);
+		p /= MAX(1, self->_rubyOver[i].count);
+		if (p != s->p) { s->p = p; RLSetWipe(s, p); }
+		if (o != s->o) RLSetOn(s, o, style < 2);
+	}];
 	_glow.layer.shadowOpacity = lit ? glow : 0;
 	[CATransaction commit];
 }
@@ -466,7 +551,7 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 		if (gen != self->_gen) return;
 		[CATransaction begin];
 		[CATransaction setDisableActions:YES];
-		for (RLSlot *s in self->_slots) {
+		for (RLSlot *s in self->_ruby ? [self->_slots arrayByAddingObjectsFromArray:self->_ruby] : self->_slots) {
 			if (s->p != 0) { s->p = 0; RLSetWipe(s, 0); }
 			if (s->o != 0) RLSetOn(s, 0, NO);
 		}
@@ -497,10 +582,10 @@ static UIViewPropertyAnimator *RLEase(NSTimeInterval d, void (^animations)(void)
 }
 
 @implementation RLLineView {
-	RLBlock *_main, *_bgBlock, *_trBlock;
-	UIView *_mainBox, *_bgBox, *_trBox;
+	RLBlock *_main, *_bgBlock, *_trBlock, *_roBlock;
+	UIView *_mainBox, *_bgBox, *_trBox, *_roBox;
 	NSArray<RLSyl *> *_tr;
-	CGFloat _bgH, _trH, _trPad, _size, _blur, _sub;
+	CGFloat _bgH, _trH, _trPad, _roH, _roPad, _size, _blur, _sub;
 	BOOL _above, _pop;
 }
 
@@ -519,6 +604,17 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 		_main = [[RLBlock alloc] initWithSyls:line.main font:RLLyricFont(RLFontMain, size) width:width right:line.right in:_mainBox y:0 rise:rise];
 		_mainBox.frame = CGRectMake(0, 0, width, _main.height);
 		[self addSubview:_mainBox];
+		if (line.ro.count) {
+			CGFloat roSize = size * 0.6;
+			_roPad = round(roSize * 0.15);
+			_roBox = [[UIView alloc] init];
+			_roBox.userInteractionEnabled = NO;
+			_roBox.alpha = _sub;
+			_roBlock = [[RLBlock alloc] initWithSyls:line.ro font:RLLyricFont(RLFontBg, roSize) width:width right:line.right in:_roBox y:0 rise:0];
+			_roBox.frame = CGRectMake(0, 0, width, _roBlock.height);
+			[self addSubview:_roBox];
+			_roH = _roPad + _roBlock.height;
+		}
 		if (line.bg.count) {
 			CGFloat bgSize = size * 0.55, pad = round(bgSize * 0.15);
 			_bgBox = [[UIView alloc] init];
@@ -557,10 +653,11 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 - (CGFloat)trShown { return _pop && !_active ? 0 : _trH; }
 
 - (void)placeBoxes {
-	CGFloat top = _above ? [self trShown] : 0;
+	CGFloat top = _above ? [self trShown] : 0, under = _main.height + _roH;
 	RLMoveY(_mainBox, top);
-	RLMoveY(_bgBox, top + _main.height + _bgH - _bgBlock.height);
-	RLMoveY(_trBox, _above ? 0 : _main.height + (_active ? _bgH : 0) + _trPad);
+	RLMoveY(_roBox, top + _main.height + _roPad);
+	RLMoveY(_bgBox, top + under + _bgH - _bgBlock.height);
+	RLMoveY(_trBox, _above ? 0 : under + (_active ? _bgH : 0) + _trPad);
 }
 
 // A translation that lands later slides out of its line instead of every line being rebuilt
@@ -577,7 +674,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 		RLEase(0.5, ^{ [self placeBoxes]; });
 		return YES;
 	}
-	CGFloat mainY = _mainBox.frame.origin.y, bgY = _bgBox.frame.origin.y;
+	CGFloat mainY = _mainBox.frame.origin.y, bgY = _bgBox.frame.origin.y, roY = _roBox.frame.origin.y;
 	[self addTr:self.bounds.size.width];
 	[_trBlock setBlur:_blur];
 	UIView *box = _trBox;
@@ -586,6 +683,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 	RLMoveY(box, box.frame.origin.y + (_above ? dy : -dy));
 	RLMoveY(_mainBox, mainY);
 	RLMoveY(_bgBox, bgY);
+	RLMoveY(_roBox, roY);
 	box.alpha = 0;
 	RLEase(0.5, ^{
 		[self placeBoxes];
@@ -597,6 +695,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 - (void)update:(double)t glow:(CGFloat)glow style:(NSInteger)style {
 	[_main update:t glow:glow style:style];
 	[_bgBlock update:t glow:glow style:style];
+	[_roBlock update:t glow:0 style:style];
 	[_trBlock update:t glow:0 style:style];
 }
 
@@ -613,12 +712,14 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 	_blur = r;
 	[_main setBlur:r];
 	[_bgBlock setBlur:r];
+	[_roBlock setBlur:r];
 	[_trBlock setBlur:r];
 }
 
 - (void)setDrawn:(BOOL)drawn {
 	[_main setDrawn:drawn];
 	[_bgBlock setDrawn:drawn];
+	[_roBlock setDrawn:drawn];
 	[_trBlock setDrawn:drawn];
 }
 
@@ -629,7 +730,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 		self.alpha = active ? 1 : 0.7;
 		self.transform = active ? CGAffineTransformIdentity : CGAffineTransformMakeScale(0.96, 0.96);
 	} completion:nil];
-	if (!active) { [_main fadeOut]; [_bgBlock fadeOut]; [_trBlock fadeOut]; }
+	if (!active) { [_main fadeOut]; [_bgBlock fadeOut]; [_roBlock fadeOut]; [_trBlock fadeOut]; }
 	UIView *bg = _bgBox, *tr = _trBox;
 	if (bg || tr) RLEase(0.5, ^{
 		bg.alpha = active ? self->_sub : 0;
@@ -638,7 +739,7 @@ static void RLMoveY(UIView *v, CGFloat y) { v.frame = (CGRect){ CGPointMake(0, y
 	});
 }
 
-- (CGFloat)height { return _main.height + [self trShown] + (_active ? _bgH : 0); }
+- (CGFloat)height { return _main.height + _roH + [self trShown] + (_active ? _bgH : 0); }
 @end
 
 #pragma mark - Instrumental break dots
@@ -708,6 +809,7 @@ static double RLSmooth(double p) {
 @implementation RLSettingsViewController {
 	UIStackView *_stack;
 	UILabel *_offsetLabel;
+	NSArray<UIView *> *_romanRows;
 	BOOL _stale;
 }
 
@@ -800,6 +902,9 @@ static double RLSmooth(double p) {
 	[self toggle:@"artistArt" title:RLL(@"Artist Logos & Banners") def:YES];
 	[self toggle:@"canvas" title:@"Spotify Canvas" def:YES];
 	[self toggle:@"romanize" title:RLL(@"Romanize Lyrics") def:NO];
+	_romanRows = @[ [self toggle:@"romanBelow" title:RLL(@"Below Original") def:NO], [self toggle:@"jaHangul" title:RLL(@"Japanese in Hangul") def:NO] ];
+	for (UIView *r in _romanRows) r.hidden = !RLBool(@"romanize", NO);
+	[self toggle:@"furigana" title:RLL(@"Furigana") def:NO];
 	[self toggle:@"tr" title:RLL(@"Show Translation") def:NO];
 	NSLocale *names = [NSLocale localeWithLocaleIdentifier:RLL(@"en")];
 	NSMutableArray<UIAction *> *langs = [NSMutableArray array];
@@ -1056,14 +1161,24 @@ void RLResetSettings(void) {
 	return l;
 }
 
-- (void)toggle:(NSString *)key title:(NSString *)title def:(BOOL)def {
+- (void)showRoman {
+	BOOL on = RLBool(@"romanize", NO);
+	[UIView animateWithDuration:0.25 animations:^{
+		for (UIView *r in self->_romanRows) r.hidden = !on;
+	}];
+}
+
+- (UIView *)toggle:(NSString *)key title:(NSString *)title def:(BOOL)def {
 	UISwitch *sw = [UISwitch new];
 	sw.on = RLBool(key, def);
+	__weak typeof(self) weak = self;
+	__weak UISwitch *weakSw = sw;
 	[sw addAction:[UIAction actionWithHandler:^(UIAction *a) {
-		RLSet(key, @(sw.on));
+		RLSet(key, @(weakSw.on));
 		RLSettingsChanged(key);
+		if ([key isEqualToString:@"romanize"]) [weak showRoman];
 	}] forControlEvents:UIControlEventValueChanged];
-	[self row:title control:sw];
+	return [self row:title control:sw].superview;
 }
 
 - (void)slider:(NSString *)key title:(NSString *)title min:(float)min max:(float)max def:(float)def {
@@ -1107,7 +1222,6 @@ void RLResetSettings(void) {
 	CGFloat _tidalAlpha, _nativeSize, _nativeMargin, _anchor, _gap, _tidalCS, _tidalOff, _tidalPad;
 	BOOL _measured, _unsynced;
 	BOOL _dragging;
-	double _lastUserScroll;
 	CADisplayLink *_link;
 	UITextView *_credit;
 	UIView<RLStage> *_stage;
@@ -1458,7 +1572,6 @@ static void RLControlsTop(CALayer *layer, CALayer *root, id skip, CGFloat h, CGF
 		if (_focus >= 0) _focus = -3;
 	}
 	if (fabs([self anchorY] - _anchor) > 1) [self setNeedsLayout];
-	if (t.contentSize.height != _tidalCS || (!_tidalPad && t.contentOffset.y != _tidalOff)) [self measureTidalPad:t];
 	return YES;
 }
 

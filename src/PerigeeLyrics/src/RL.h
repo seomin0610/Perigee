@@ -12,12 +12,13 @@ static inline void RLSet(NSString *k, id v) { [RLDefaults setObject:v forKey:[@"
 @interface RLSyl : NSObject
 @property (nonatomic, copy) NSString *text; // may end with a space = word boundary
 @property (nonatomic) double start, end;
+@property (nonatomic, copy) NSArray *ruby;
 @end
 
 @interface RLLine : NSObject
 @property (nonatomic) double start, end;
 @property (nonatomic, copy) NSArray<RLSyl *> *main, *bg;
-@property (nonatomic, copy) NSArray<RLSyl *> *tr;
+@property (nonatomic, copy) NSArray<RLSyl *> *tr, *ro;
 @property (nonatomic) NSMutableDictionary<NSString *, NSArray<RLSyl *> *> *mx;
 @property (nonatomic, copy) NSString *key, *lang;
 @property (nonatomic) BOOL right, trOwn;
@@ -96,7 +97,8 @@ NSArray<RLLine *> *RLParseLrclib(NSData *d);
 NSArray<RLLine *> *RLParseTTML(NSData *d, BOOL romanize);
 NSArray<RLLine *> *RLParseMxm(NSData *d);
 NSArray<RLLine *> *RLParseSpicy(NSData *d, BOOL romanize, NSAttributedString **credit);
-void RLRomanize(NSArray<RLLine *> *lines);
+void RLRomanize(NSArray<RLLine *> *lines, BOOL below);
+void RLFurigana(NSArray<RLLine *> *lines);
 NSArray<RLSyl *> *RLUnits(RLLine *l, double next, BOOL split, double *end);
 
 @protocol RLStage <NSObject>
@@ -180,7 +182,7 @@ BOOL RLLoopMayPlay(void);
 void RLClearCache(void);
 void RLReplay(void);
 
-static inline BOOL RLWatchSynced(NSString *k) { return [k hasPrefix:@"rl."] && ![k hasPrefix:@"rl.font"] && ![k isEqualToString:@"rl.mxmToken"]; }
+static inline BOOL RLWatchSynced(NSString *k) { return [k hasPrefix:@"rl."] && ![k hasPrefix:@"rl.font"] && ![k isEqualToString:@"rl.mxmToken"] && ![k isEqualToString:@"rl.romanBelow"] && ![k isEqualToString:@"rl.furigana"]; }
 
 static inline NSString *RLL(NSString *en) {
 	static NSString *(*core)(NSString *);

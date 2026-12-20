@@ -146,7 +146,14 @@ static void RLOfflineButton(NSString *title, NSString *artist, double duration);
 	return _between;
 }
 
-- (double)now { return [self rawNow] + RLNum(@"offsetMs", 0) / 1000.0; }
+static double RLKaraokeDelay(void) {
+	static double (*delay)(void);
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ delay = (double (*)(void))dlsym(RTLD_DEFAULT, "KRDelay"); });
+	return delay ? delay() : 0;
+}
+
+- (double)now { return [self rawNow] + RLNum(@"offsetMs", 0) / 1000.0 - RLKaraokeDelay(); }
 - (double)duration { return _duration; }
 
 - (void)nowPlayingInfo:(NSDictionary *)info stamp:(double)stamp {
@@ -361,7 +368,7 @@ void RLReplay(void) {
 }
 
 void RLSettingsChanged(NSString *key) {
-	if ([key isEqualToString:@"romanize"]) [RLStore.shared refresh];
+	if ([key isEqualToString:@"romanize"] || [key isEqualToString:@"romanBelow"] || [key isEqualToString:@"jaHangul"] || [key isEqualToString:@"furigana"]) [RLStore.shared refresh];
 	else if ([key isEqualToString:@"brackets"] || [key isEqualToString:@"duetVoice"]) { RLClearCache(); [RLStore.shared refresh]; }
 	else if ([key isEqualToString:@"spicyKey"]) [RLStore.shared refetch:YES];
 	else if ([key hasPrefix:@"font"] || [key isEqualToString:@"kern"] || [key isEqualToString:@"lineGap"] || [key isEqualToString:@"rise"] || [key isEqualToString:@"style"] || [key isEqualToString:@"realStars"] || [key isEqualToString:@"trPos"] || [key isEqualToString:@"trPop"] || [key isEqualToString:@"dimSub"]) [gLyricsView rebuild];

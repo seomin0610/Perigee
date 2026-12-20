@@ -310,17 +310,29 @@ static BOOL RLJunk(RLLine *l) {
 
 static NSArray<RLLine *> *RLParseAs(NSString *source, NSData *d, BOOL romanize) {
 	if (!d.length) return nil;
-	NSAttributedString *credit;
-	NSArray *lines = [source isEqualToString:@"musixmatch"] ? RLParseMxm(d)
-		: [source isEqualToString:@"spicy"] ? RLParseSpicy(d, romanize, &credit)
-		: [source isEqualToString:@"lrclib"] || [source isEqualToString:@"kugou"] ? RLParseLrclib(d)
-		: [source isEqualToString:@"youlyplus"] ? RLParseYouly(d)
-		: [source isEqualToString:@"paxsenix"] ? RLParsePax(d, romanize)
-		: RLParseTTML(d, romanize);
-	lines = [lines filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(RLLine *l, id b) { return !RLJunk(l); }]];
-	if (lines.count && RLBool(@"brackets", YES)) lines = RLBrackets(lines);
+	BOOL hangul = romanize && RLBool(@"jaHangul", NO), below = romanize && RLBool(@"romanBelow", NO);
+	__block NSAttributedString *credit;
+	NSArray<RLLine *> *(^parse)(BOOL) = ^NSArray<RLLine *> *(BOOL roman) {
+		NSAttributedString *c;
+		NSArray *lines = [source isEqualToString:@"musixmatch"] ? RLParseMxm(d)
+			: [source isEqualToString:@"spicy"] ? RLParseSpicy(d, roman, &c)
+			: [source isEqualToString:@"lrclib"] || [source isEqualToString:@"kugou"] ? RLParseLrclib(d)
+			: [source isEqualToString:@"youlyplus"] ? RLParseYouly(d)
+			: [source isEqualToString:@"paxsenix"] ? RLParsePax(d, roman)
+			: RLParseTTML(d, roman);
+		if (!credit) credit = c;
+		lines = [lines filteredArrayUsingPredicate:[NSPredicate predicateWithBlock:^BOOL(RLLine *l, id b) { return !RLJunk(l); }]];
+		return lines.count && RLBool(@"brackets", YES) ? RLBrackets(lines) : lines;
+	};
+	NSArray<RLLine *> *lines = parse(romanize && !hangul && !below);
 	if (!lines.count) return nil;
-	if (romanize) RLRomanize(lines);
+	if (below && !hangul && ![@[ @"musixmatch", @"lrclib", @"kugou", @"youlyplus" ] containsObject:source]) {
+		NSMutableDictionary<NSString *, RLLine *> *by = [NSMutableDictionary dictionary];
+		for (RLLine *r in parse(YES)) by[[NSString stringWithFormat:@"%.2f\n%@", r.start, r.key]] = r;
+		for (RLLine *l in lines) l.ro = by[[NSString stringWithFormat:@"%.2f\n%@", l.start, l.key]].main;
+	}
+	if (romanize) RLRomanize(lines, below);
+	if (RLBool(@"furigana", NO)) RLFurigana(lines);
 	objc_setAssociatedObject(lines, @selector(RLSourceName:), RLSourceLabel(source), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	objc_setAssociatedObject(lines, @selector(RLCredit:), credit ?: [[NSAttributedString alloc] initWithString:[NSString stringWithFormat:RLL(@"Lyrics provided by %@"), RLSourceLabel(source)]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	return lines;
@@ -337,7 +349,8 @@ double RLClock(NSString *s) {
 
 // trailing 1: the disk cache keeps every source's answer, older entries only held the winner
 static NSString *RLFetchKey(NSString *title, NSString *artist) {
-	return [NSString stringWithFormat:@"%@\n%@\n%d1", title, artist, RLBool(@"romanize", NO)];
+	BOOL roman = RLBool(@"romanize", NO);
+	return [NSString stringWithFormat:@"%@\n%@\n%d1%@%@%@", title, artist, roman, roman && RLBool(@"jaHangul", NO) ? @"h" : @"", roman && RLBool(@"romanBelow", NO) ? @"b" : @"", RLBool(@"furigana", NO) ? @"f" : @""];
 }
 
 static NSString *RLPickKey(NSString *title, NSString *artist) { return [NSString stringWithFormat:@"%@\n%@", title, artist]; }
@@ -648,7 +661,7 @@ static NSArray<RLLine *> *RLUncensor(RLJob *best, NSArray<RLJob *> *seen, NSUInt
 			RLToken *w = e[0];
 			RLReplace(w.part ? bg : main, w.core, e[1]);
 		}
-		l.start = src.start, l.end = src.end, l.main = main, l.bg = bg, l.tr = src.tr, l.mx = src.mx;
+		l.start = src.start, l.end = src.end, l.main = main, l.bg = bg, l.tr = src.tr, l.ro = src.ro, l.mx = src.mx;
 		l.key = src.key, l.lang = src.lang, l.right = src.right, l.trOwn = src.trOwn;
 		out[li.unsignedIntegerValue] = l;
 	}];

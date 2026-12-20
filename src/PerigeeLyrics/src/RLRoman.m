@@ -20,6 +20,8 @@ static RLScript RLScriptAt(NSString *s, NSUInteger i, BOOL japanese) {
 	return !latin && CFCharacterSetIsLongCharacterMember(CFCharacterSetGetPredefined(kCFCharacterSetLetter), c) ? RLOther : RLPlain;
 }
 
+static NSString *RLParticle(NSString *t) { return @{ @"は": @"わ", @"へ": @"え", @"を": @"お" }[t]; }
+
 static NSString *RLToLatin(NSString *s) { return [s stringByApplyingTransform:NSStringTransformToLatin reverse:NO] ?: s; }
 
 static NSString *RLJapaneseLatin(NSString *s) {
@@ -29,13 +31,64 @@ static NSString *RLJapaneseLatin(NSString *s) {
 	while (CFStringTokenizerAdvanceToNextToken(tok) != kCFStringTokenizerTokenNone) {
 		CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
 		if (r.location > at) [words addObject:RLToLatin([s substringWithRange:NSMakeRange(at, r.location - at)])];
-		NSString *latin = CFBridgingRelease(CFStringTokenizerCopyCurrentTokenAttribute(tok, kCFStringTokenizerAttributeLatinTranscription));
-		[words addObject:latin.length ? latin : RLToLatin([s substringWithRange:NSMakeRange(r.location, r.length)])];
+		NSString *latin = CFBridgingRelease(CFStringTokenizerCopyCurrentTokenAttribute(tok, kCFStringTokenizerAttributeLatinTranscription)), *particle = RLParticle([s substringWithRange:NSMakeRange(r.location, r.length)]);
+		[words addObject:particle ? RLToLatin(particle) : latin.length ? latin : RLToLatin([s substringWithRange:NSMakeRange(r.location, r.length)])];
 		at = r.location + r.length;
 	}
 	CFRelease(tok);
 	if (at < (CFIndex)s.length) [words addObject:RLToLatin([s substringFromIndex:at])];
 	return [words componentsJoinedByString:@" "];
+}
+
+static NSString *RLKanaHangul(NSString *s) {
+	static NSString *base = @"아아이이우우에에오오카가키기쿠구케게코고사자시지스즈세제소조타다치지앗츠즈테데토도나니누네노하바파히비피후부푸헤베페호보포마미무메모야야유유요요라리루레로와와이에오응부카케";
+	s = [s stringByApplyingTransform:NSStringTransformFullwidthToHalfwidth reverse:YES] ?: s;
+	s = [s stringByApplyingTransform:NSStringTransformHiraganaToKatakana reverse:YES] ?: s;
+	NSMutableString *out = [NSMutableString string];
+	unichar prev = 0;
+	for (NSUInteger i = 0; i < s.length; i++) {
+		unichar c = [s characterAtIndex:i], last = out.length ? [out characterAtIndex:out.length - 1] : 0;
+		BOOL open = prev && last >= 0xAC00 && last <= 0xD7A3 && (last - 0xAC00) % 28 == 0;
+		int ini = (last - 0xAC00) / 588, w = prev == 0x3075 || prev == 0x3046;
+		int vow = c == 0x3083 ? 2 : c == 0x3085 ? 17 : c == 0x3087 ? 12 : c == 0x308E ? 9 : c == 0x3041 ? (w ? 9 : 0) : c == 0x3043 ? (w ? 16 : 20) : c == 0x3045 ? 13 : c == 0x3047 ? (w ? 15 : 5) : c == 0x3049 ? (w ? 14 : 8) : -1;
+		if (vow >= 0 && open) {
+			[out replaceCharactersInRange:NSMakeRange(out.length - 1, 1) withString:[NSString stringWithFormat:@"%C", (unichar)(0xAC00 + (ini * 21 + vow) * 28)]];
+			prev = c;
+		} else if ((c == 0x3063 || c == 0x3093) && open) {
+			[out replaceCharactersInRange:NSMakeRange(out.length - 1, 1) withString:[NSString stringWithFormat:@"%C", (unichar)(last + (c == 0x3063 ? 19 : 4))]];
+			prev = 0;
+		} else if (c == 0x3063 && !open) {
+		} else if (c >= 0x3041 && c <= 0x3096) {
+			[out appendString:[base substringWithRange:NSMakeRange(c - 0x3041, 1)]];
+			prev = c;
+		} else {
+			[out appendFormat:@"%C", (unichar)(c == 0x30FC ? '-' : c)];
+			prev = 0;
+		}
+	}
+	return out;
+}
+
+static NSString *RLJapaneseHangul(NSString *s) {
+	CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)s, CFRangeMake(0, s.length), kCFStringTokenizerUnitWord, (__bridge CFLocaleRef)[NSLocale localeWithLocaleIdentifier:@"ja"]);
+	NSMutableString *out = [NSMutableString string];
+	CFIndex at = 0;
+	while (CFStringTokenizerAdvanceToNextToken(tok) != kCFStringTokenizerTokenNone) {
+		CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
+		if (r.location > at) [out appendString:RLKanaHangul([s substringWithRange:NSMakeRange(at, r.location - at)])];
+		NSString *word = [s substringWithRange:NSMakeRange(r.location, r.length)], *kana = RLParticle(word);
+		BOOL han = NO;
+		for (NSUInteger i = 0; i < word.length && !han; i++) han = !RLKana([word characterAtIndex:i]) && [NSCharacterSet.letterCharacterSet characterIsMember:[word characterAtIndex:i]];
+		if (!kana && han) {
+			NSString *latin = CFBridgingRelease(CFStringTokenizerCopyCurrentTokenAttribute(tok, kCFStringTokenizerAttributeLatinTranscription));
+			kana = latin.length ? [latin stringByApplyingTransform:NSStringTransformLatinToHiragana reverse:NO] : nil;
+		}
+		[out appendString:RLKanaHangul(kana ?: word)];
+		at = r.location + r.length;
+	}
+	CFRelease(tok);
+	if (at < (CFIndex)s.length) [out appendString:RLKanaHangul([s substringFromIndex:at])];
+	return out;
 }
 
 static void RLSpread(NSString *line, NSRange run, NSString *(^latin)(NSString *), NSMutableArray<NSString *> *pieces) {
@@ -60,7 +113,7 @@ static NSArray<RLSyl *> *RLRomanSyls(NSArray<RLSyl *> *syls, BOOL japanese) {
 	dispatch_once(&once, ^{
 		wide = @{ @"，": @",", @"。": @".", @"！": @"!", @"？": @"?", @"、": @",", @"：": @":", @"；": @";", @"（": @"(", @"）": @")", @"「": @"“", @"」": @"”", @"『": @"“", @"』": @"”", @"～": @"~", @"　": @" " };
 	});
-	BOOL any = NO;
+	BOOL any = NO, hangul = japanese && RLBool(@"jaHangul", NO);
 	while (i < n) {
 		NSRange r = [line rangeOfComposedCharacterSequenceAtIndex:i];
 		RLScript k = RLScriptAt(line, i, japanese);
@@ -84,9 +137,9 @@ static NSArray<RLSyl *> *RLRomanSyls(NSArray<RLSyl *> *syls, BOOL japanese) {
 			for (NSUInteger j = 0, from = 0; j < run.length; from = ends[j++])
 				pieces[i + j] = [[NSString alloc] initWithBytes:out + from length:ends[j] - from encoding:NSASCIIStringEncoding];
 		} else if (k == RLChinese) pieces[i] = [[line substringWithRange:run] stringByApplyingTransform:NSStringTransformMandarinToLatin reverse:NO] ?: @"";
-		else RLSpread(line, run, k == RLJapanese ? ^(NSString *s) { return RLJapaneseLatin(s); } : ^(NSString *s) { return RLToLatin(s); }, pieces);
-		if (k != RLOther) [before addIndex:i];
-		if (k == RLChinese || k == RLJapanese) [after addIndex:end - 1];
+		else RLSpread(line, run, k == RLJapanese ? (hangul ? ^(NSString *s) { return RLJapaneseHangul(s); } : ^(NSString *s) { return RLJapaneseLatin(s); }) : ^(NSString *s) { return RLToLatin(s); }, pieces);
+		if (k != RLOther && !(hangul && k == RLJapanese)) [before addIndex:i];
+		if (k == RLChinese || (k == RLJapanese && !hangul)) [after addIndex:end - 1];
 		i = end;
 	}
 	if (!any) return syls;
@@ -133,12 +186,61 @@ static NSArray<RLSyl *> *RLRomanSyls(NSArray<RLSyl *> *syls, BOOL japanese) {
 	return out;
 }
 
-void RLRomanize(NSArray<RLLine *> *lines) {
+static BOOL RLHan(unichar c) { return (c >= 0x3400 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || c == 0x3005 || CFStringIsSurrogateHighCharacter(c); }
+
+static void RLRubySyls(NSArray<RLSyl *> *syls) {
+	NSString *line = [[syls valueForKey:@"text"] componentsJoinedByString:@""];
+	BOOL han = NO;
+	for (NSUInteger i = 0; i < line.length && !han; i++) han = RLHan([line characterAtIndex:i]);
+	if (!han) return;
+	NSMutableArray<NSNumber *> *starts = [NSMutableArray array];
+	NSUInteger at = 0;
+	for (RLSyl *s in syls) [starts addObject:@(at)], at += s.text.length;
+	NSMutableArray<NSMutableArray *> *found = [NSMutableArray array];
+	for (NSUInteger k = 0; k < syls.count; k++) [found addObject:[NSMutableArray array]];
+	CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)line, CFRangeMake(0, line.length), kCFStringTokenizerUnitWord, (__bridge CFLocaleRef)[NSLocale localeWithLocaleIdentifier:@"ja"]);
+	while (CFStringTokenizerAdvanceToNextToken(tok) != kCFStringTokenizerTokenNone) {
+		CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
+		NSString *word = [line substringWithRange:NSMakeRange(r.location, r.length)];
+		BOOL any = NO;
+		for (NSUInteger i = 0; i < word.length && !any; i++) any = RLHan([word characterAtIndex:i]);
+		if (!any) continue;
+		NSString *latin = CFBridgingRelease(CFStringTokenizerCopyCurrentTokenAttribute(tok, kCFStringTokenizerAttributeLatinTranscription));
+		NSString *reading = latin.length ? [latin stringByApplyingTransform:NSStringTransformLatinToHiragana reverse:NO] : nil;
+		NSString *plain = [word stringByApplyingTransform:NSStringTransformHiraganaToKatakana reverse:YES] ?: word;
+		if (!reading.length || [reading rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange('A', 'z' - 'A' + 1)]].location != NSNotFound) continue;
+		NSUInteger a = 0, b = 0, n = word.length, m = reading.length;
+		while (a < n && a < m && !RLHan([word characterAtIndex:a]) && [plain characterAtIndex:a] == [reading characterAtIndex:a]) a++;
+		while (b < n - a && b < m - a && !RLHan([word characterAtIndex:n - 1 - b]) && [plain characterAtIndex:n - 1 - b] == [reading characterAtIndex:m - 1 - b]) b++;
+		if (n - a - b == 0 || m - a - b == 0) continue;
+		NSUInteger loc = r.location + a, k = 0;
+		while (k + 1 < syls.count && starts[k + 1].unsignedIntegerValue <= loc) k++;
+		[found[k] addObject:@[ @(loc - starts[k].unsignedIntegerValue), @(n - a - b), [reading substringWithRange:NSMakeRange(a, m - a - b)] ]];
+	}
+	CFRelease(tok);
+	[syls enumerateObjectsUsingBlock:^(RLSyl *s, NSUInteger k, BOOL *stop) { s.ruby = found[k].count ? found[k] : nil; }];
+}
+
+void RLFurigana(NSArray<RLLine *> *lines) {
+	BOOL japanese = NO;
+	for (RLLine *l in lines)
+		for (RLSyl *s in l.main)
+			for (NSUInteger i = 0; !japanese && i < s.text.length; i++) japanese = RLKana([s.text characterAtIndex:i]);
+	if (japanese)
+		for (RLLine *l in lines) RLRubySyls(l.main);
+}
+
+void RLRomanize(NSArray<RLLine *> *lines, BOOL below) {
 	BOOL japanese = NO;
 	for (RLLine *l in lines)
 		for (RLSyl *s in l.main)
 			for (NSUInteger i = 0; !japanese && i < s.text.length; i++) japanese = RLKana([s.text characterAtIndex:i]);
 	for (RLLine *l in lines) {
+		if (below) {
+			NSArray<RLSyl *> *ro = RLRomanSyls(l.ro ?: l.main, japanese);
+			l.ro = ro != l.main && ![RLLineKey([[ro valueForKey:@"text"] componentsJoinedByString:@""]) isEqualToString:RLLineKey([[l.main valueForKey:@"text"] componentsJoinedByString:@""])] ? ro : nil;
+			continue;
+		}
 		NSArray *main = RLRomanSyls(l.main, japanese), *bg = RLRomanSyls(l.bg, japanese);
 		if (main == l.main && bg == l.bg) continue;
 		RLInLang(l, @"");

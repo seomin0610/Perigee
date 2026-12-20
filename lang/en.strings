@@ -99,8 +99,8 @@
 "Tap to feel it" = "Tap to feel it";
 "Needs iOS 18" = "Needs iOS 18";
 "Nothing playing" = "Nothing playing";
-"This song: not identified (no ISRC)" = "This song: not identified (no ISRC)";
 "This song: checking…" = "This song: checking…";
+"This song: not identified (no ISRC)" = "This song: not identified (no ISRC)";
 "This song: haptics available" = "This song: haptics available";
 "This song: Apple has no haptics for it" = "This song: Apple has no haptics for it";
 "This iPhone can't play haptics." = "This iPhone can't play haptics.";
@@ -317,6 +317,9 @@
 "Spotify Canvas" = "Spotify Canvas";
 "Romanization & Translation" = "Romanization & Translation";
 "Romanize Lyrics" = "Romanize Lyrics";
+"Below Original" = "Below Original";
+"Japanese in Hangul" = "Japanese in Hangul";
+"Furigana" = "Furigana";
 "Show Translation" = "Show Translation";
 "Translation Language" = "Translation Language";
 "Translation Position" = "Translation Position";

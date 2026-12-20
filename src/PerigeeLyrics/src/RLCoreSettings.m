@@ -63,6 +63,11 @@ static UIViewController *RLTopVC(void) {
 		   ] },
 		@{ @"header": RLL(@"Romanization & Translation"), @"items": @[
 			   sw(@"romanize", RLL(@"Romanize Lyrics"), NO),
+			   @{ @"type": @"switch", @"key": @"rl.romanBelow", @"default": @NO, @"title": RLL(@"Below Original"), @"indent": @YES, @"visible": ^BOOL { return RLBool(@"romanize", NO); },
+			      @"set": ^(id v) { RLSettingsChanged(@"romanize"); } },
+			   @{ @"type": @"switch", @"key": @"rl.jaHangul", @"default": @NO, @"title": RLL(@"Japanese in Hangul"), @"indent": @YES, @"visible": ^BOOL { return RLBool(@"romanize", NO); },
+			      @"set": ^(id v) { RLSettingsChanged(@"romanize"); } },
+			   sw(@"furigana", RLL(@"Furigana"), NO),
 			   sw(@"tr", RLL(@"Show Translation"), NO),
 			   @{ @"type": @"choice", @"key": @"rl.trLang", @"default": RLTrLang(), @"title": RLL(@"Translation Language"), @"options": trLangs, @"visible": trOn,
 			      @"set": ^(id v) { RLSettingsChanged(@"trLang"); } },

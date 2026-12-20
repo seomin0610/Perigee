@@ -1502,7 +1502,7 @@ static void WLApplySettings(NSDictionary *ctx) {
 		if (![have[k] isEqual:want[k]]) [u setObject:want[k] forKey:k], [changed addObject:k];
 	if (!changed.count) return;
 	WLLog(@"phone settings: %@", [changed.allObjects componentsJoinedByString:@" "]);
-	BOOL refetch = [changed intersectsSet:[NSSet setWithArray:@[ @"rl.romanize", @"rl.brackets", @"rl.spicyKey", @"rl.picks" ]]];
+	BOOL refetch = [changed intersectsSet:[NSSet setWithArray:@[ @"rl.romanize", @"rl.jaHangul", @"rl.brackets", @"rl.spicyKey", @"rl.picks" ]]];
 	BOOL tr = [changed intersectsSet:[NSSet setWithArray:@[ @"rl.tr", @"rl.trLang", @"rl.trPicks" ]]];
 	if (refetch) RLClearCache();
 	if (refetch || tr) gKey = nil, gForceTr = tr;

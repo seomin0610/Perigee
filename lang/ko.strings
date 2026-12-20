@@ -340,6 +340,9 @@
 "Animated Covers" = "움직이는 앨범 커버";
 "Artist Logos & Banners" = "아티스트 로고와 배너";
 "Romanize Lyrics" = "로마자 표기";
+"Japanese in Hangul" = "일본어 한글 발음";
+"Below Original" = "원문 아래에 표시";
+"Furigana" = "후리가나";
 "Show Translation" = "번역 표시";
 "Asked when picked, can take a minute" = "고르면 요청해요, 1분 넘게 걸릴 수 있어요";
 "%ld of %lu lines" = "%2$lu줄 중 %1$ld줄";
