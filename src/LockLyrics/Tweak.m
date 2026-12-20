@@ -214,6 +214,14 @@ static BOOL LLLocked(void) {
 	return state || !UIApplication.sharedApplication.protectedDataAvailable;
 }
 
+static int gBlankToken = NOTIFY_TOKEN_INVALID;
+
+BOOL LLScreenOff(void) {
+	uint64_t state = 0;
+	if (gBlankToken != NOTIFY_TOKEN_INVALID) notify_get_state(gBlankToken, &state);
+	return state != 0;
+}
+
 static BOOL LLFull(void) { return LLOn(@"lyrics") && LLOn(@"full") && LLTallKey() && LLLocked(); }
 
 static id LLCardAt(NSDictionary *info, double t) {
@@ -283,10 +291,13 @@ void LLSend(BOOL force) {
 		at = gAt;
 	}
 	if (!info[MPNowPlayingInfoPropertyElapsedPlaybackTime]) return;
-	double t = LLElapsed(info, at, CACurrentMediaTime());
+	static double (*delay)(void);
+	static dispatch_once_t once;
+	dispatch_once(&once, ^{ delay = (double (*)(void))dlsym(RTLD_DEFAULT, "KRDelay"); });
+	double t = LLElapsed(info, at, CACurrentMediaTime()), heard = t - (delay ? delay() : 0);
 	BOOL full = LLFull();
-	id card = full ? LLCardAt(info, t) : nil;
-	NSString *line = full ? nil : LLLineAt(info, t);
+	id card = full ? LLCardAt(info, heard) : nil;
+	NSString *line = full ? nil : LLLineAt(info, heard);
 	NSDictionary *art = LLArtFor(info);
 	if (!force && art == gShownArt && card == gShownCard && (line == gShown || [line isEqualToString:gShown])) return;
 	gShown = line;
@@ -362,6 +373,10 @@ __attribute__((constructor)) static void LLInit(void) {
 	notify_register_dispatch("com.apple.springboard.lockstate", &gLockToken, dispatch_get_main_queue(), ^(int token) {
 		LLLog(@"lock state %d", LLLocked());
 		LLSend(YES);
+	});
+	notify_register_dispatch("com.apple.springboard.hasBlankedScreen", &gBlankToken, dispatch_get_main_queue(), ^(int token) {
+		LLLog(@"screen %@", LLScreenOff() ? @"off" : @"on");
+		if (!LLScreenOff()) LLSend(YES);
 	});
 	for (NSString *n in @[ UIApplicationProtectedDataWillBecomeUnavailable, UIApplicationProtectedDataDidBecomeAvailable ])
 		[NSNotificationCenter.defaultCenter addObserverForName:n object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {

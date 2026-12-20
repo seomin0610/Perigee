@@ -29,6 +29,7 @@ extern NSMutableDictionary<NSString *, NSArray<NSString *> *> *gTidalTitles;
 extern NSURLRequest *gTidalReq;
 NSMutableURLRequest *LLTidalRequest(NSString *path, NSArray<NSURLQueryItem *> *query);
 void LLSend(BOOL force);
+BOOL LLScreenOff(void);
 
 NSDictionary *LLArtFor(NSDictionary *info);
 BOOL LLArtAvailable(void);

@@ -2,6 +2,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <CoreImage/CoreImage.h>
 #import <dlfcn.h>
+#import <stdatomic.h>
 
 @interface NSObject (LLAnimatedArtwork)
 - (instancetype)initWithArtworkID:(NSString *)artworkID
@@ -259,7 +260,8 @@ static dispatch_queue_t gCardQueue;
 static NSUInteger gCardGen;
 static id gCardShown, gCardSquare;
 static BOOL gSquareAsked;
-static NSString *gTallKey, *gSquareKey;
+static NSString *gTallKey, *gSquareKey, *gShownKey;
+static _Atomic(NSUInteger) gLineGen;
 
 static void LLKeys(void) {
 	static dispatch_once_t once;
@@ -428,7 +430,7 @@ static NSArray<UIImage *> *LLMoving(UIImage *blurred) {
 	return frames;
 }
 
-static NSURL *LLClip(size_t W, size_t H, NSInteger n, int32_t fps, void (^draw)(CGSize size, NSInteger f)) {
+static NSURL *LLClip(size_t W, size_t H, NSInteger n, int32_t fps, BOOL (^stale)(void), void (^draw)(CGSize size, NSInteger f)) {
 	NSFileManager *fm = NSFileManager.defaultManager;
 	[fm createDirectoryAtURL:LLCardDir() withIntermediateDirectories:YES attributes:nil error:nil];
 	NSURL *dst = [LLCardDir() URLByAppendingPathComponent:[NSUUID.UUID.UUIDString stringByAppendingString:@".mp4"]];
@@ -437,7 +439,7 @@ static NSURL *LLClip(size_t W, size_t H, NSInteger n, int32_t fps, void (^draw)(
 	AVAssetWriterInput *in = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:@{ AVVideoCodecKey: AVVideoCodecTypeH264, AVVideoWidthKey: @(W), AVVideoHeightKey: @(H) }];
 	NSDictionary *attrs = @{ (id)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA), (id)kCVPixelBufferWidthKey: @(W), (id)kCVPixelBufferHeightKey: @(H), (id)kCVPixelBufferCGBitmapContextCompatibilityKey: @YES };
 	AVAssetWriterInputPixelBufferAdaptor *ad = [AVAssetWriterInputPixelBufferAdaptor assetWriterInputPixelBufferAdaptorWithAssetWriterInput:in sourcePixelBufferAttributes:attrs];
-	BOOL ok = [w canAddInput:in];
+	BOOL ok = [w canAddInput:in], stopped = NO;
 	if (ok) {
 		[w addInput:in];
 		ok = [w startWriting];
@@ -447,6 +449,10 @@ static NSURL *LLClip(size_t W, size_t H, NSInteger n, int32_t fps, void (^draw)(
 		NSInteger frames = MAX(n, 2);
 		CVPixelBufferRef pb = NULL;
 		for (NSInteger f = 0; ok && f < frames; f++) {
+			if (stale && stale()) {
+				ok = NO, stopped = YES;
+				break;
+			}
 			if (f < n) {
 				CVPixelBufferRelease(pb);
 				pb = NULL;
@@ -474,15 +480,15 @@ static NSURL *LLClip(size_t W, size_t H, NSInteger n, int32_t fps, void (^draw)(
 		ok = ok && w.status == AVAssetWriterStatusCompleted && [fm moveItemAtURL:tmp toURL:dst error:nil];
 	}
 	if (!ok) {
-		LLLog(@"lyrics card failed: %@", w.error);
+		if (!stopped) LLLog(@"lyrics card failed: %@", w.error);
 		[fm removeItemAtURL:tmp error:nil];
 	}
 	return ok ? dst : nil;
 }
 
-static void LLRender(NSUInteger gen, NSURL *(^make)(void), void (^done)(id art)) {
+static void LLRender(NSUInteger gen, BOOL (^stale)(void), NSURL *(^make)(void), void (^done)(id art)) {
 	dispatch_async(gCardQueue, ^{
-		NSURL *file = make();
+		NSURL *file = stale && stale() ? nil : make();
 		id art = LLAnimated([@"card-" stringByAppendingString:file.lastPathComponent ?: @""], file);
 		dispatch_async(dispatch_get_main_queue(), ^{
 			if (gen == gCardGen) done(art);
@@ -510,8 +516,8 @@ id LLCard(NSDictionary *info, NSString *now, NSString *tr, NSString *next, NSInt
 		UIImage *cover = [artwork imageWithSize:CGSizeMake(600, 600)];
 		if (cover) {
 			gSquareAsked = YES;
-			LLRender(gen, ^NSURL * {
-				return LLClip(600, 600, 1, 1, ^(CGSize s, NSInteger f) { [cover drawInRect:(CGRect){ CGPointZero, s }]; });
+			LLRender(gen, nil, ^NSURL * {
+				return LLClip(600, 600, 1, 1, nil, ^(CGSize s, NSInteger f) { [cover drawInRect:(CGRect){ CGPointZero, s }]; });
 			}, ^(id art) {
 				gCardSquare = art;
 				if (art) LLSend(YES);
@@ -519,12 +525,16 @@ id LLCard(NSDictionary *info, NSString *now, NSString *tr, NSString *next, NSInt
 		}
 	}
 	NSString *key = [NSString stringWithFormat:@"%ld\n%@\n%@\n%@", (long)dots, now ?: @"\x01", tr ?: @"", next];
+	if (shown && ![key isEqualToString:gShownKey]) gShownKey = key, atomic_fetch_add(&gLineGen, 1);
 	id card = gCards[key];
-	if (!card) {
+	NSProcessInfo *pi = NSProcessInfo.processInfo;
+	if (!card && !LLScreenOff() && (shown || !pi.lowPowerModeEnabled)) {
 		gCards[key] = NSNull.null;
-		BOOL moving = LLOn(@"moving");
+		BOOL moving = LLOn(@"moving") && pi.thermalState < NSProcessInfoThermalStateSerious;
 		UIImage *cover = [artwork imageWithSize:CGSizeMake(200, 200)];
-		LLRender(gen, ^NSURL * {
+		NSUInteger line = atomic_load(&gLineGen);
+		BOOL (^stale)(void) = ^BOOL { return atomic_load(&gLineGen) > line + 1; };
+		LLRender(gen, stale, ^NSURL * {
 			static NSUInteger blurGen;
 			static UIImage *blurred;
 			static NSArray<UIImage *> *frames;
@@ -533,7 +543,7 @@ id LLCard(NSDictionary *info, NSString *now, NSString *tr, NSString *next, NSInt
 				blurred = LLBlurred(cover);
 				frames = nil;
 			}
-			if (!moving) return LLClip(960, 1280, 1, 1, ^(CGSize s, NSInteger f) {
+			if (!moving) return LLClip(960, 1280, 1, 1, nil, ^(CGSize s, NSInteger f) {
 				LLDrawBackdrop(s, blurred);
 				LLDrawText(s, now, tr, next, dots);
 			});
@@ -541,12 +551,13 @@ id LLCard(NSDictionary *info, NSString *now, NSString *tr, NSString *next, NSInt
 			NSArray<UIImage *> *loop = frames;
 			UIImage *overlay = LLBitmap(960, 1280, NO, ^(CGSize s) { LLDrawText(s, now, tr, next, dots); });
 			NSInteger phase = (NSInteger)(fmod(at, (double)kMoveFrames / kMoveFPS) * kMoveFPS) % kMoveFrames;
-			return LLClip(960, 1280, kMoveFrames, kMoveFPS, ^(CGSize s, NSInteger f) {
+			return LLClip(960, 1280, kMoveFrames, kMoveFPS, stale, ^(CGSize s, NSInteger f) {
 				[loop[(f + phase) % kMoveFrames] drawInRect:(CGRect){ CGPointZero, s }];
 				[overlay drawInRect:(CGRect){ CGPointZero, s }];
 			});
 		}, ^(id art) {
-			gCards[key] = art ?: NSNull.null;
+			if (!art && stale()) [gCards removeObjectForKey:key];
+			else gCards[key] = art ?: NSNull.null;
 			if (art) LLSend(NO);
 		});
 	}
