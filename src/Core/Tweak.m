@@ -262,7 +262,7 @@ static NSAttributedString *TTNotes(NSString *md) {
 	return out;
 }
 
-static void TTShowUpdate(NSString *latest, NSString *notes) {
+static void TTShowUpdate(NSString *latest, NSArray<NSArray<NSString *> *> *notes) {
 	UIViewController *vc = [UIViewController new];
 	vc.title = TTL(@"Update Available");
 	vc.view.backgroundColor = UIColor.systemBackgroundColor;
@@ -273,10 +273,14 @@ static void TTShowUpdate(NSString *latest, NSString *notes) {
 
 	NSString *current = TT_DEV ? TT_BUILD : [@"v" stringByAppendingString:TT_BUILD];
 	UIFont *title = [UIFont preferredFontForTextStyle:UIFontTextStyleTitle2];
-	NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@ → v%@\n\n", current, latest] attributes:@{
+	NSDictionary *head = @{
 		NSFontAttributeName: [UIFont fontWithDescriptor:[title.fontDescriptor fontDescriptorWithSymbolicTraits:UIFontDescriptorTraitBold] size:0],
-		NSForegroundColorAttributeName: UIColor.labelColor }];
-	[text appendAttributedString:TTNotes(notes)];
+		NSForegroundColorAttributeName: UIColor.labelColor };
+	NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@ → v%@\n\n", current, latest] attributes:head];
+	[notes enumerateObjectsUsingBlock:^(NSArray<NSString *> *n, NSUInteger i, BOOL *stop) {
+		if (notes.count > 1) [text appendAttributedString:[[NSAttributedString alloc] initWithString:[NSString stringWithFormat:@"%@v%@\n", i ? @"\n" : @"", n[0]] attributes:head]];
+		[text appendAttributedString:TTNotes(n[1])];
+	}];
 	UITextView *tv = [UITextView new];
 	tv.attributedText = text;
 	tv.editable = NO;
@@ -326,21 +330,31 @@ static void TTCheckUpdate(BOOL manual) {
 	if (!manual && TT_DEV) return;
 	if (gUpdate == TTUpdateChecking) return;
 	TTSetUpdate(TTUpdateChecking);
-	NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/releases/latest", kRepo]];
+	NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:@"https://api.github.com/repos/%@/releases", kRepo]];
 	NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url];
 	[req setValue:@"application/vnd.github+json" forHTTPHeaderField:@"Accept"];
 	[[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-		NSDictionary *j = data ? TTAs([NSJSONSerialization JSONObjectWithData:data options:0 error:nil], NSDictionary.class) : nil;
-		NSString *tag = TTAs(j[@"tag_name"], NSString.class);
-		NSString *latest = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
-		NSString *notes = TTAs(j[@"body"], NSString.class) ?: @"";
+		NSArray *list = data ? TTAs([NSJSONSerialization JSONObjectWithData:data options:0 error:nil], NSArray.class) : nil;
+		NSString *latest = nil;
+		NSMutableArray<NSArray<NSString *> *> *notes = [NSMutableArray new];
+		for (id o in list) {
+			NSDictionary *r = TTAs(o, NSDictionary.class);
+			if ([TTAs(r[@"draft"], NSNumber.class) boolValue] || [TTAs(r[@"prerelease"], NSNumber.class) boolValue]) continue;
+			NSString *tag = TTAs(r[@"tag_name"], NSString.class);
+			NSString *v = [tag hasPrefix:@"v"] ? [tag substringFromIndex:1] : tag;
+			if (!v.length) continue;
+			if (!latest) latest = v;
+			else if (TT_DEV) break;
+			if (!TT_DEV && [v compare:TT_BUILD options:NSNumericSearch] != NSOrderedDescending) continue;
+			[notes addObject:@[ v, TTAs(r[@"body"], NSString.class) ?: @"" ]];
+		}
 		dispatch_async(dispatch_get_main_queue(), ^{
 			if (!latest.length) {
 				TTLog(@"update check failed: %@", err ?: @(((NSHTTPURLResponse *)resp).statusCode));
 				TTSetUpdate(TTUpdateFailed);
 				return;
 			}
-			BOOL newer = TT_DEV || [latest compare:TT_BUILD options:NSNumericSearch] == NSOrderedDescending;
+			BOOL newer = notes.count > 0;
 			gLatest = latest;
 			TTSetUpdate(newer ? TTUpdateAvailable : TTUpdateLatest);
 			if (newer && (manual || ![[NSUserDefaults.standardUserDefaults stringForKey:@"tt.skip"] isEqualToString:latest])) TTShowUpdate(latest, notes);
@@ -1414,7 +1428,7 @@ typedef NS_ENUM(NSInteger, TTAdvancedRow) { TTRowOnboarding, TTRowLogs, TTRowDeb
 	[tv deselectRowAtIndexPath:ip animated:YES];
 	if (ip.section == 0) [self.navigationController pushViewController:[[TTTweakPage alloc] initWithTweak:_tweaks[ip.row]] animated:YES];
 	else if (ip.section == 2 && ip.row == TTRowLogin) TTV1User() ? TTV1Save(nil) : TTV1Login();
-	else if (ip.section == 2 && ip.row == TTRowTestUpdate) TTShowUpdate(@"999999-9999", @"## Test\n- **Bold** item\n- `code`\n> quote\n\nhttps://github.com/seomin0610/Perigee");
+	else if (ip.section == 2 && ip.row == TTRowTestUpdate) TTShowUpdate(@"999999-9999", @[ @[ @"999999-9999", @"## Test\n- **Bold** item\n- `code`\n> quote\n\nhttps://github.com/seomin0610/Perigee" ], @[ @"999999-9998", @"- Older item" ] ]);
 	else if (ip.section == 2 && ip.row == TTRowLogs) [self export:[tv cellForRowAtIndexPath:ip] with:^{ return TTLogFile(); }];
 	else if (ip.section == 2 && ip.row == TTRowDebug) [self export:[tv cellForRowAtIndexPath:ip] with:^{ return TTDebugFile(); }];
 	else if (ip.section == 2 && ip.row == TTRowBackup) [self.navigationController pushViewController:[[TTBackupPage alloc] initWithStyle:UITableViewStyleInsetGrouped] animated:YES];
