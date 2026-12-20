@@ -11,13 +11,53 @@ static void RLAppend(NSMutableAttributedString *out, NSString *text, UIFont *fon
 	[out appendAttributedString:[[NSAttributedString alloc] initWithString:text attributes:@{ NSFontAttributeName: font, NSForegroundColorAttributeName: color, NSParagraphStyleAttributeName: p }]];
 }
 
-static NSAttributedString *RLLyricsText(NSArray<RLLine *> *lines) {
+@interface RLMark : NSObject
+@property (nonatomic) NSRange range;
+@property (nonatomic) NSUInteger at;
+@property (nonatomic) RLLine *line;
+@property (nonatomic) RLSyl *syl;
+@property (nonatomic) BOOL bg, lit;
+@end
+@implementation RLMark
+@end
+
+static void RLAppendSyls(NSMutableAttributedString *out, RLLine *l, BOOL bg, NSUInteger at, CGFloat after, NSMutableArray<RLMark *> *marks) {
+	NSArray<RLSyl *> *syls = bg ? l.bg : l.main;
+	NSCharacterSet *ws = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+	UIFont *font = [UIFont systemFontOfSize:bg ? 14 : 17];
+	UIColor *dim = bg ? UIColor.tertiaryLabelColor : UIColor.secondaryLabelColor;
+	NSTextAlignment align = l.right ? NSTextAlignmentRight : NSTextAlignmentLeft;
+	for (NSUInteger i = 0; i < syls.count; i++) {
+		NSString *t = syls[i].text ?: @"";
+		if (i == 0) {
+			NSUInteger k = 0;
+			while (k < t.length && [ws characterIsMember:[t characterAtIndex:k]]) k++;
+			t = [t substringFromIndex:k];
+		}
+		if (i + 1 == syls.count) {
+			NSUInteger k = t.length;
+			while (k > 0 && [ws characterIsMember:[t characterAtIndex:k - 1]]) k--;
+			t = [t substringToIndex:k];
+		}
+		RLMark *m = [RLMark new];
+		m.range = NSMakeRange(out.length, t.length);
+		m.at = at;
+		m.line = l;
+		m.syl = syls[i];
+		m.bg = bg;
+		[marks addObject:m];
+		RLAppend(out, t, font, dim, align, after);
+	}
+	RLAppend(out, @"\n", font, dim, align, after);
+}
+
+static NSAttributedString *RLLyricsText(NSArray<RLLine *> *lines, NSMutableArray<RLMark *> *marks) {
 	NSMutableAttributedString *out = [NSMutableAttributedString new];
 	for (RLLine *l in lines) {
-		NSTextAlignment align = l.right ? NSTextAlignmentRight : NSTextAlignmentLeft;
-		NSString *bg = RLJoin(l.bg);
-		RLAppend(out, [RLJoin(l.main) stringByAppendingString:@"\n"], [UIFont systemFontOfSize:17], UIColor.labelColor, align, bg.length ? 2 : 12);
-		if (bg.length) RLAppend(out, [bg stringByAppendingString:@"\n"], [UIFont systemFontOfSize:14], UIColor.secondaryLabelColor, align, 12);
+		NSUInteger at = out.length;
+		BOOL bg = RLJoin(l.bg).length > 0;
+		RLAppendSyls(out, l, NO, at, bg ? 2 : 12, marks);
+		if (bg) RLAppendSyls(out, l, YES, at, 12, marks);
 	}
 	return out;
 }
@@ -59,8 +99,13 @@ static UITextView *RLReader(NSAttributedString *text) {
 	UIPageControl *_dots;
 	NSMutableArray<UIButton *> *_uses;
 	NSArray<NSDictionary *> *_items;
-	NSString *_inUse;
+	NSString *_inUse, *_song, *_by;
 	UIView *_done[2];
+	NSMutableArray<UITextView *> *_views;
+	NSMutableArray<NSArray<RLMark *> *> *_marks;
+	NSMutableArray<NSNumber *> *_focus;
+	NSTimer *_timer;
+	double _touched;
 }
 
 - (void)viewDidLoad {
@@ -74,6 +119,52 @@ static UITextView *RLReader(NSAttributedString *text) {
 	[_mode addAction:[UIAction actionWithHandler:^(UIAction *a) { [weakSelf load]; }] forControlEvents:UIControlEventValueChanged];
 	self.navigationItem.titleView = _mode;
 	[self load];
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+	[super viewWillAppear:animated];
+	__weak typeof(self) weakSelf = self;
+	_timer = [NSTimer timerWithTimeInterval:1 / 30.0 repeats:YES block:^(NSTimer *t) { [weakSelf tick]; }];
+	[NSRunLoop.mainRunLoop addTimer:_timer forMode:NSRunLoopCommonModes];
+}
+
+- (void)dealloc {
+	[_timer invalidate];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+	[super viewWillDisappear:animated];
+	[_timer invalidate];
+	_timer = nil;
+}
+
+- (void)tick {
+	if (_mode.selectedSegmentIndex || !_views.count) return;
+	if (![RLStore.shared.title isEqualToString:_song] || ![RLStore.shared.artist isEqualToString:_by]) return;
+	double t = RLStore.shared.now, now = CACurrentMediaTime();
+	for (NSUInteger p = 0; p < _views.count; p++) {
+		UITextView *v = _views[p];
+		if (v.isTracking || v.isDragging || v.isDecelerating) _touched = now;
+		NSTextStorage *ts = v.textStorage;
+		NSInteger focus = -1;
+		BOOL editing = NO;
+		for (RLMark *m in _marks[p]) {
+			BOOL on = m.line.start <= t && t < m.line.end;
+			if (on && focus < 0) focus = (NSInteger)m.at;
+			BOOL lit = on && m.syl.start <= t;
+			if (lit == m.lit || !m.range.length) continue;
+			if (!editing) [ts beginEditing], editing = YES;
+			m.lit = lit;
+			[ts addAttribute:NSForegroundColorAttributeName value:lit ? UIColor.labelColor : m.bg ? UIColor.tertiaryLabelColor : UIColor.secondaryLabelColor range:m.range];
+		}
+		if (editing) [ts endEditing];
+		if (focus < 0 || focus == _focus[p].integerValue || now - _touched < 3 || v.bounds.size.height <= 0) continue;
+		_focus[p] = @(focus);
+		CGRect r = [v caretRectForPosition:[v positionFromPosition:v.beginningOfDocument offset:focus]];
+		UIEdgeInsets in = v.adjustedContentInset;
+		CGFloat y = MIN(r.origin.y - v.bounds.size.height * 0.3, v.contentSize.height + in.bottom - v.bounds.size.height);
+		[v setContentOffset:CGPointMake(v.contentOffset.x, MAX(y, -in.top)) animated:(NSInteger)p == _dots.currentPage];
+	}
 }
 
 - (void)show:(UIView *)v {
@@ -114,6 +205,7 @@ static UITextView *RLReader(NSAttributedString *text) {
 	NSString *song = RLStore.shared.title, *by = RLStore.shared.artist;
 	NSArray<RLLine *> *lines = RLStore.shared.lines;
 	__weak typeof(self) weakSelf = self;
+	if (mode == 0) _song = song, _by = by;
 	if (mode == 0) RLCompareLyrics(song, by, ^(NSArray<NSDictionary *> *items) {
 		RLCompareVC *s = weakSelf;
 		if (!s || s->_mode.selectedSegmentIndex != mode) return;
@@ -141,6 +233,9 @@ static UITextView *RLReader(NSAttributedString *text) {
 	for (NSDictionary *it in items)
 		if ([it[@"label"] isEqualToString:now]) _inUse = it[@"source"];
 	_uses = [NSMutableArray array];
+	_views = [NSMutableArray array];
+	_marks = [NSMutableArray array];
+	_focus = [NSMutableArray array];
 	_pages = [UIScrollView new];
 	_pages.pagingEnabled = YES;
 	_pages.showsHorizontalScrollIndicator = NO;
@@ -207,7 +302,12 @@ static UITextView *RLReader(NSAttributedString *text) {
 	UIStackView *head = [[UIStackView alloc] initWithArrangedSubviews:@[ info, use ]];
 	head.alignment = UIStackViewAlignmentCenter;
 	head.spacing = 12;
-	UIStackView *page = [[UIStackView alloc] initWithArrangedSubviews:@[ head, RLReader(RLLyricsText(it[@"lines"])) ]];
+	NSMutableArray<RLMark *> *marks = [NSMutableArray array];
+	UITextView *text = RLReader(RLLyricsText(it[@"lines"], marks));
+	[_views addObject:text];
+	[_marks addObject:marks];
+	[_focus addObject:@(-1)];
+	UIStackView *page = [[UIStackView alloc] initWithArrangedSubviews:@[ head, text ]];
 	page.axis = UILayoutConstraintAxisVertical;
 	page.spacing = 16;
 	page.layoutMargins = UIEdgeInsetsMake(16, 22, 0, 22);

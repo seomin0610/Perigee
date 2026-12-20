@@ -325,6 +325,7 @@
 "Censored" = "검열";
 "Duet" = "듀엣";
 "Background vocals" = "배경 보컬";
+"Overlapping lines" = "겹치는 가사";
 "Timing off" = "시간 밀림";
 "Different script" = "다른 문자";
 "Matches %ld" = "%ld곳 일치";

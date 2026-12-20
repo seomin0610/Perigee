@@ -381,13 +381,17 @@ static BOOL RLCensored(NSString *s) {
 
 static NSInteger RLExtras(NSArray<RLLine *> *lines) {
 	BOOL clean = YES, duet = NO, bg = NO;
+	NSInteger overlaps = 0;
+	RLLine *prev = nil;
 	for (RLLine *l in lines) {
+		if (prev && l.start > prev.start && l.start < prev.end - 0.5) overlaps++;
+		prev = l;
 		bg |= l.bg.count > 0;
 		duet |= l.right;
 		NSString *s = [[[l.main arrayByAddingObjectsFromArray:l.bg ?: @[]] valueForKey:@"text"] componentsJoinedByString:@" "];
 		if (clean && RLCensored(s)) clean = NO;
 	}
-	return clean * 4 + duet * 2 + bg;
+	return (overlaps >= 2) * 8 + clean * 4 + duet * 2 + bg;
 }
 
 static NSString *RLScriptOf(NSArray<RLLine *> *lines) {
@@ -469,7 +473,7 @@ static RLJob *RLCandidate(NSString *source, NSData *d, BOOL romanize) {
 	c.extras = RLExtras(lines);
 	// Musixmatch word timing is often off: its word sync beats line-only sources but loses to any other word source
 	NSInteger timing = c.timing < 2 ? MIN(c.timing, 0) : [source isEqualToString:@"musixmatch"] ? 1 : 2;
-	c.score = timing * 80 + (c.extras & 3) * 10 + (NSInteger)(kRLSources.count - [kRLSources indexOfObject:source]);
+	c.score = timing * 80 + ((c.extras & 3) + (c.extras >> 3)) * 10 + (NSInteger)(kRLSources.count - [kRLSources indexOfObject:source]);
 	c.grams = RLGrams(lines);
 	c.script = RLScriptOf(lines);
 	if (c.timing >= 0) c.starts = RLStarts(lines);
@@ -833,6 +837,7 @@ void RLCompareLyrics(NSString *title, NSString *artist, void (^done)(NSArray<NSD
 			if (!(x.extras & 4)) [tags addObject:RLL(@"Censored")];
 			if (x.extras & 2) [tags addObject:RLL(@"Duet")];
 			if (x.extras & 1) [tags addObject:RLL(@"Background vocals")];
+			if (x.extras & 8) [tags addObject:RLL(@"Overlapping lines")];
 			if (x.shifted) [tags addObject:RLL(@"Timing off")];
 			if (x.minority) [tags addObject:RLL(@"Different script")];
 			if (x.agree) [tags addObject:[NSString stringWithFormat:RLL(@"Matches %ld"), (long)x.agree]];
