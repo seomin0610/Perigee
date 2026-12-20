@@ -206,6 +206,7 @@
 "Clear Cover Cache" = "Clear Cover Cache";
 "Lock Screen Lyrics" = "Lock Screen Lyrics";
 "Full-Screen Lyrics" = "Full-Screen Lyrics";
+"Translation" = "Translation";
 "Moving Background" = "Moving Background";
 "Animated Artwork" = "Animated Artwork";
 "TIDAL Video Covers" = "TIDAL Video Covers";
@@ -278,8 +279,8 @@
 "Log In" = "Log In";
 "Logged In" = "Logged In";
 "v1 asks playbackinfo with this login instead of TIDAL's. TIDAL's iOS login only gets FairPlay-encrypted streams; this one gets the file itself, up to Hi-Res. Without it, v1 falls back to v2. Log out in Perigee's Settings > Advanced." = "v1 asks playbackinfo with this login instead of TIDAL's. TIDAL's iOS login only gets FairPlay-encrypted streams; this one gets the file itself, up to Hi-Res. Without it, v1 falls back to v2. Log out in Perigee's Settings > Advanced.";
+"Downloading" = "Downloading";
 "Lyrics" = "Lyrics";
-"Translation" = "Translation";
 "No translations" = "No translations";
 "No lyrics" = "No lyrics";
 "In Use" = "In Use";

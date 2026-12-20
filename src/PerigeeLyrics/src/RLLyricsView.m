@@ -1222,6 +1222,7 @@ void RLResetSettings(void) {
 	CGFloat _tidalAlpha, _nativeSize, _nativeMargin, _anchor, _gap, _tidalCS, _tidalOff, _tidalPad;
 	BOOL _measured, _unsynced;
 	BOOL _dragging;
+	double _lastUserScroll, _tidalAt;
 	CADisplayLink *_link;
 	UITextView *_credit;
 	UIView<RLStage> *_stage;
@@ -1572,10 +1573,12 @@ static void RLControlsTop(CALayer *layer, CALayer *root, id skip, CGFloat h, CGF
 		if (_focus >= 0) _focus = -3;
 	}
 	if (fabs([self anchorY] - _anchor) > 1) [self setNeedsLayout];
+	if (t.contentSize.height != _tidalCS || (!_tidalPad && t.contentOffset.y != _tidalOff) || CACurrentMediaTime() - _tidalAt > 1) [self measureTidalPad:t];
 	return YES;
 }
 
 - (void)measureTidalPad:(UIScrollView *)t {
+	_tidalAt = CACurrentMediaTime();
 	_tidalCS = t.contentSize.height;
 	_tidalOff = t.contentOffset.y;
 	NSMutableArray<NSValue *> *rects = [NSMutableArray array];
