@@ -318,7 +318,7 @@ static NSString *HEStatus(void) {
 	if (!user || !user()) return HEL(@"Needs Secondary Login (Advanced)");
 	if (!p) return HEL(@"No model for this device");
 	if (CFAbsoluteTimeGetCurrent() - atomic_load(&gNowAt) > 2)
-		return HEL(@"This song isn't playing through Perigee's audio (paused or downloaded song)");
+		return HEL(@"This song isn't playing through Perigee's audio (paused or no Secondary Login)");
 	return [NSString stringWithFormat:HEL(@"Now: preamp %.1f dB, %d filters"), p->preamp, p->n];
 }
 

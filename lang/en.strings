@@ -136,7 +136,7 @@
 "Needs \"Preamp:\" and \"Filter N: ON PK Fc … Hz Gain … dB Q …\" lines, as Equalizer APO, AutoEq and squig.link export them." = "Needs \"Preamp:\" and \"Filter N: ON PK Fc … Hz Gain … dB Q …\" lines, as Equalizer APO, AutoEq and squig.link export them.";
 "Needs Secondary Login (Advanced)" = "Needs Secondary Login (Advanced)";
 "No model for this device" = "No model for this device";
-"This song isn't playing through Perigee's audio (paused or downloaded song)" = "This song isn't playing through Perigee's audio (paused or downloaded song)";
+"This song isn't playing through Perigee's audio (paused or no Secondary Login)" = "This song isn't playing through Perigee's audio (paused or no Secondary Login)";
 "Now: preamp %.1f dB, %d filters" = "Now: preamp %.1f dB, %d filters";
 "Connected" = "Connected";
 "No headphones" = "No headphones";
@@ -211,7 +211,7 @@
 "TIDAL Video Covers" = "TIDAL Video Covers";
 "Apple Music Motion Covers" = "Apple Music Motion Covers";
 "Lock screen settings" = "Lock screen settings";
-"This song isn't playing through Perigee's audio (paused, downloaded song, or no Secondary Login), so it's only turned down." = "This song isn't playing through Perigee's audio (paused, downloaded song, or no Secondary Login), so it's only turned down.";
+"This song isn't playing through Perigee's audio (paused or no Secondary Login), so it's only turned down." = "This song isn't playing through Perigee's audio (paused or no Secondary Login), so it's only turned down.";
 "This song %+.1f dB" = "This song %+.1f dB";
 ", limiter up to %.1f dB" = ", limiter up to %.1f dB";
 ", EQ bass %+.1f, treble %+.1f, lift %+.1f dB" = ", EQ bass %+.1f, treble %+.1f, lift %+.1f dB";

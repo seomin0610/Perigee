@@ -116,7 +116,7 @@
 "Needs \"Preamp:\" and \"Filter N: ON PK Fc … Hz Gain … dB Q …\" lines, as Equalizer APO, AutoEq and squig.link export them." = "Equalizer APO, AutoEq, squig.link가 내보내는 \"Preamp:\", \"Filter N: ON PK Fc … Hz Gain … dB Q …\" 형식이어야 해요.";
 "Needs Secondary Login (Advanced)" = "보조 로그인(고급)이 필요해요";
 "No model for this device" = "이 기기에 고른 모델이 없어요";
-"This song isn't playing through Perigee's audio (paused or downloaded song)" = "지금 곡은 Perigee 오디오를 안 거쳐요(일시정지, 저장한 곡)";
+"This song isn't playing through Perigee's audio (paused or no Secondary Login)" = "지금 곡은 Perigee 오디오를 안 거쳐요(일시정지, 보조 로그인 없음)";
 "Now: preamp %.1f dB, %d filters" = "지금: 프리앰프 %.1f dB, 필터 %d개";
 "Headphone EQ" = "헤드폰 보정";
 "Connected" = "현재 기기";
@@ -180,7 +180,7 @@
 "TIDAL Video Covers" = "TIDAL 영상 커버";
 "Apple Music Motion Covers" = "Apple Music 모션 커버";
 "Lock screen settings" = "잠금화면 설정";
-"This song isn't playing through Perigee's audio (paused, downloaded song, or no Secondary Login), so it's only turned down." = "지금 곡은 Perigee 오디오를 안 거쳐요(일시정지, 저장한 곡, 보조 로그인 없음). 이런 곡은 볼륨을 줄이기만 해요.";
+"This song isn't playing through Perigee's audio (paused or no Secondary Login), so it's only turned down." = "지금 곡은 Perigee 오디오를 안 거쳐요(일시정지, 보조 로그인 없음). 이런 곡은 볼륨을 줄이기만 해요.";
 "This song %+.1f dB" = "이 곡 %+.1f dB";
 ", limiter up to %.1f dB" = ", 리미터 최대 %.1f dB";
 ", EQ bass %+.1f, treble %+.1f, lift %+.1f dB" = ", EQ 저음 %+.1f, 고음 %+.1f, 전체 %+.1f dB";

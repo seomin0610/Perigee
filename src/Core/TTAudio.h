@@ -23,3 +23,4 @@ typedef void (*TTAudioChainFreeFn)(void *chain);
 typedef BOOL (*TTAudioStartFn)(id player);
 typedef void (*TTAudioSetStartFn)(TTAudioStartFn start);
 typedef NSURL *(*TTAudioHeadFn)(NSURL *url);
+typedef NSDictionary *(*TTAudioOfflineFn)(NSString *uri);

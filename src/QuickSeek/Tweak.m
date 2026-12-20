@@ -210,10 +210,11 @@ static AVPlayer *QSPlayerFor(AVPlayerItem *item) {
 	return nil;
 }
 
+static BOOL QSOurs(NSURL *u) { return [u.scheme isEqualToString:@"perigee"] || [u.path containsString:@"/TidalCore/v1/"] || [u.path containsString:@"/TidalOffline/"]; }
+
 static NSString *QSURI(AVPlayerItem *item) {
 	AVURLAsset *asset = [item.asset isKindOfClass:AVURLAsset.class] ? (AVURLAsset *)item.asset : nil;
-	NSURL *u = asset.URL;
-	return [u.scheme isEqualToString:@"perigee"] || [u.path containsString:@"/TidalCore/v1/"] ? u.absoluteString : nil;
+	return QSOurs(asset.URL) ? asset.URL.absoluteString : nil;
 }
 
 static BOOL QSPlaying(void) {
@@ -286,7 +287,7 @@ typedef struct {
 } QSTap;
 
 static void *QSPrepare(NSString *uri, double rate, unsigned ch, unsigned max) {
-	if (tBuilding) return NULL;
+	if (tBuilding || !QSOurs([NSURL URLWithString:uri])) return NULL;
 	QSWarmUp(uri);
 	QSTap *q = calloc(1, sizeof *q);
 	q->rate = rate, q->ch = ch;

@@ -30,6 +30,10 @@ static NSString *LDL(NSString *en) {
 
 static id LDAs(id v, Class c) { return [v isKindOfClass:c] ? v : nil; }
 
+static double LDTotal(double gain) {
+	return MIN(pow(10, (gain + kTidalPreAmp + [NSUserDefaults.standardUserDefaults doubleForKey:kOffset]) / 20), kMaxGain);
+}
+
 static BOOL LDBoostOn(void) {
 	id v = [NSUserDefaults.standardUserDefaults objectForKey:kBoost];
 	return v ? [v boolValue] : YES;
@@ -47,7 +51,7 @@ static NSData *LDRewrite(NSData *body, BOOL v1) {
 	if (!gain) return nil;
 	BOOL boost = v1 && uri && LDBoostOn();
 	double offset = [NSUserDefaults.standardUserDefaults doubleForKey:kOffset];
-	double total = MIN(pow(10, (gain.doubleValue + kTidalPreAmp + offset) / 20), kMaxGain);
+	double total = LDTotal(gain.doubleValue);
 	if (boost) {
 		@synchronized (gBoost) {
 			gBoost[uri] = @(total);
@@ -69,7 +73,7 @@ static _Atomic(double) gNowAt;
 
 typedef struct {
 	LDDSP dsp;
-	float target, eqVolume;
+	float target, eqVolume, tidal;
 	BOOL logged, compared;
 } LDTap;
 
@@ -87,11 +91,25 @@ static void LDFree(void *ctx) {
 	free(t);
 }
 
+// TIDAL still turns downloads down by the stored album gain (preAmp 4, AirPlay's 0 not handled)
+static NSNumber *LDOffline(NSString *uri, float *tidal) {
+	static TTAudioOfflineFn get;
+	if (!get) get = (TTAudioOfflineFn)dlsym(RTLD_DEFAULT, "TTAudioOffline");
+	NSDictionary *meta = get && LDBoostOn() ? get(uri) : nil;
+	NSNumber *track = LDAs(LDAs(meta[@"trackNormalizationData"], NSDictionary.class)[@"replayGain"], NSNumber.class);
+	NSNumber *album = LDAs(LDAs(meta[@"albumNormalizationData"], NSDictionary.class)[@"replayGain"], NSNumber.class);
+	if (!track) return nil;
+	*tidal = album ? MIN(pow(10, (album.doubleValue + kTidalPreAmp) / 20), 1) : 1;
+	return @(LDTotal(track.doubleValue));
+}
+
 static void *LDPrepare(NSString *uri, double rate, unsigned ch, unsigned maxFrames) {
 	NSNumber *gain;
 	@synchronized (gBoost) {
 		gain = gBoost[uri];
 	}
+	float tidal = 1;
+	if (!gain) gain = LDOffline(uri, &tidal);
 	if (!gain) return NULL;
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
@@ -102,11 +120,12 @@ static void *LDPrepare(NSString *uri, double rate, unsigned ch, unsigned maxFram
 		});
 	});
 	LDTap *t = calloc(1, sizeof *t);
-	if (!LDDSPInit(&t->dsp, rate, ch, gain.floatValue)) {
+	if (!LDDSPInit(&t->dsp, rate, ch, gain.floatValue / tidal)) {
 		LDLog(@"tap: can't process %u ch audio", ch);
 		LDFree(t);
 		return NULL;
 	}
+	t->tidal = tidal, t->dsp.ceiling /= tidal;
 	t->target = kTargetLufs + [NSUserDefaults.standardUserDefaults doubleForKey:kOffset];
 	t->eqVolume = -1;
 	return t;
@@ -120,14 +139,16 @@ static void LDProcess(void *ctx, float **p, unsigned stride, size_t frames, BOOL
 	if (eq && vol != t->eqVolume) LDDSPSetEQ(&t->dsp, t->eqVolume = vol, t->target);
 	if (!t->logged) {
 		t->logged = YES;
-		float gain = t->dsp.gain;
+		float gain = t->dsp.gain * t->tidal;
 		float bass = t->dsp.bassDb, treble = t->dsp.trebleDb, lift = 20 * log10f(t->dsp.lift);
+		float tidal = t->tidal;
 		dispatch_async(dispatch_get_main_queue(), ^{
+			if (tidal < 1) LDLog(@"tap: download, TIDAL turns it down x%.2f", tidal);
 			LDLog(@"tap: x%.2f, EQ %@ at volume %.2f (bass %+.1f, treble %+.1f, lift %+.1f dB)", gain, eq ? @"on" : @"off", vol, bass, treble, lift);
 		});
 	}
 	atomic_store(&gNowAt, CFAbsoluteTimeGetCurrent());
-	atomic_store(&gNowGain, t->dsp.gain);
+	atomic_store(&gNowGain, t->dsp.gain * t->tidal);
 	atomic_store(&gNowBass, eq ? t->dsp.bassDb : 0);
 	atomic_store(&gNowTreble, eq ? t->dsp.trebleDb : 0);
 	atomic_store(&gNowLift, eq ? t->dsp.lift : 1);
@@ -140,7 +161,7 @@ static void LDProcess(void *ctx, float **p, unsigned stride, size_t frames, BOOL
 
 static NSString *LDStatus(void) {
 	if (CFAbsoluteTimeGetCurrent() - atomic_load(&gNowAt) > 2)
-		return LDL(@"This song isn't playing through Perigee's audio (paused, downloaded song, or no Secondary Login), so it's only turned down.");
+		return LDL(@"This song isn't playing through Perigee's audio (paused or no Secondary Login), so it's only turned down.");
 	float squeeze = 20 * log10f(atomic_exchange(&gSqueeze, 1)), bass = atomic_load(&gNowBass), treble = atomic_load(&gNowTreble);
 	NSMutableString *s = [NSMutableString stringWithFormat:LDL(@"This song %+.1f dB"), 20 * log10f(atomic_load(&gNowGain))];
 	if (squeeze < -0.1f) [s appendFormat:LDL(@", limiter up to %.1f dB"), squeeze];

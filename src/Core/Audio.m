@@ -19,8 +19,8 @@ static TTAudioStage gStages[kMaxStages];
 static unsigned gCount;
 static TTAudioSourceFn gSource;
 // not NSCache: it empties when the screen turns off
-static NSMutableDictionary<NSString *, NSDictionary *> *gV1;
-static char kURIKey, kTrackKey, kTapKey, kRefKey;
+static NSMutableDictionary<NSString *, NSDictionary *> *gV1, *gOffline;
+static char kURIKey, kTrackKey, kTapKey, kRefKey, kMetaKey;
 
 static void TTALog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 static void TTALog(NSString *fmt, ...) {
@@ -227,6 +227,29 @@ static NSSet<NSString *> *TTADownloaded(void) {
 	sqlite3_finalize(st);
 	sqlite3_close(h);
 	return ids;
+}
+
+// by file name: the container path changes on reinstall
+static NSDictionary *TTAOfflineMeta(NSURL *file) {
+	NSDictionary *meta = nil;
+	sqlite3 *h = NULL;
+	sqlite3_stmt *st = TTAOfflineQuery(&h, "SELECT media_bookmark, playback_metadata FROM offline_item WHERE resource_type = 'tracks' AND media_bookmark IS NOT NULL AND playback_metadata IS NOT NULL");
+	while (!meta && st && sqlite3_step(st) == SQLITE_ROW) {
+		NSData *b = [NSData dataWithBytes:sqlite3_column_blob(st, 0) length:sqlite3_column_bytes(st, 0)];
+		NSString *path = [NSURL resourceValuesForKeys:@[ NSURLPathKey ] fromBookmarkData:b][NSURLPathKey];
+		if (![path.lastPathComponent isEqualToString:file.lastPathComponent] || !sqlite3_column_text(st, 1)) continue;
+		NSData *json = [NSData dataWithBytes:sqlite3_column_text(st, 1) length:sqlite3_column_bytes(st, 1)];
+		meta = TTAAs([NSJSONSerialization JSONObjectWithData:json options:0 error:nil], NSDictionary.class);
+	}
+	sqlite3_finalize(st);
+	sqlite3_close(h);
+	return meta;
+}
+
+NSDictionary *TTAudioOffline(NSString *uri) {
+	@synchronized (gOffline) {
+		return uri ? gOffline[uri] : nil;
+	}
 }
 
 static NSString *TTATrackOf(NSString *name) { return [name componentsSeparatedByString:@"-"].firstObject; }
@@ -901,7 +924,7 @@ static uintptr_t TTAQHook(id self, SEL _cmd, uintptr_t a, uintptr_t b, uintptr_t
 static void TTAQSetup(void) {
 	gQueueOrig = [NSMutableDictionary dictionary];
 	[NSNotificationCenter.defaultCenter addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
-		if (objc_getAssociatedObject(n.object, &kTrackKey)) atomic_store(&gEndedAt, CFAbsoluteTimeGetCurrent());
+		if (objc_getAssociatedObject(n.object, &kURIKey)) atomic_store(&gEndedAt, CFAbsoluteTimeGetCurrent());
 	}];
 	NSDictionary *want = @{
 		@"_TtC4WiMP16PlayQueueManager": @[ @"startLoadingAutoPlayIfNeeded", @"dataLoadedWithItems:source:options:", @"showAutoPlayStartedAlert" ],
@@ -1345,7 +1368,7 @@ void TTAudioChainFree(void *chain) {
 }
 
 static AVAudioMix *TTAMix(AVPlayerItem *item, AVAudioMix *mix) {
-	NSString *uri = objc_getAssociatedObject(item, &kURIKey);
+	NSString *uri = objc_getAssociatedObject(item, &kURIKey) ?: ((AVURLAsset *)TTAAs(item.asset, AVURLAsset.class)).URL.absoluteString;
 	NSNumber *track = objc_getAssociatedObject(item, &kTrackKey);
 	if (!uri || !track) return mix;
 	// TIDAL's crossfade sets a new volume ramp mix on every queue change; a new tap there rebuilds the audio chain and drops 1-2 s
@@ -1393,7 +1416,7 @@ static void TTAAttach(AVPlayerItem *item) {
 - (NSString *)classifyingLabel { return @"com.tidal.format"; }
 @end
 
-static char kCollectorKey, kObserverKey, kMetaKey;
+static char kCollectorKey, kObserverKey;
 
 // TIDAL keeps no bit depth for downloads, so read it from the file's FLAC STREAMINFO.
 static NSDictionary *TTAFileMeta(NSURL *u) {
@@ -1558,6 +1581,11 @@ static void hook_play(AVPlayer *self, SEL _cmd) {
 	if (!item) return;
 	if (player.rate) TTAClaim(item);
 	TTADeliverSoon(item);
+	if (objc_getAssociatedObject(item, &kURIKey) || !objc_getAssociatedObject(item, &kTapKey)) return;
+	__weak AVQueuePlayer *weak = player;
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+		if (weak.currentItem == item) TTALog(@"download playing: TIDAL volume %.2f", weak.volume);
+	});
 }
 @end
 
@@ -1580,12 +1608,22 @@ static void hook_insert(AVQueuePlayer *self, SEL _cmd, AVPlayerItem *item, AVPla
 	}
 	NSDictionary *local = !v1 && url.isFileURL ? TTAFileMeta(url) : nil;
 	if (local) objc_setAssociatedObject(item, &kMetaKey, local, OBJC_ASSOCIATION_COPY);
+	BOOL tapLocal = !v1 && url.isFileURL && (local || [url.path containsString:@"/TidalOffline/"]);
+	if (tapLocal && !TTAudioOffline(uri)) {
+		NSDictionary *meta = TTAOfflineMeta(url);
+		if (meta) @synchronized (gOffline) {
+				gOffline[uri] = meta;
+			}
+		TTALog(@"download %@: tapped, %@", url.lastPathComponent, meta ? @"gain from the store" : @"not in the store");
+	}
 	if (v1 && !objc_getAssociatedObject(item, &kURIKey)) {
 		objc_setAssociatedObject(item, &kURIKey, uri, OBJC_ASSOCIATION_COPY);
 		TTAItemRef *ref = [TTAItemRef new];
 		ref.name = url.lastPathComponent;
 		objc_setAssociatedObject(item, &kRefKey, ref, OBJC_ASSOCIATION_RETAIN);
 		dispatch_async(TTAQueue(), ^{ [(TTAStream *)gStreams[ref.name] item:YES]; });
+	}
+	if ((v1 || tapLocal) && !objc_getAssociatedObject(item, &kTrackKey)) {
 		objc_setAssociatedObject(item, &kTrackKey, @1, OBJC_ASSOCIATION_RETAIN);
 		item.audioMix = item.audioMix;
 		TTAAttach(item);
@@ -1617,6 +1655,7 @@ static void TTASetup(void) {
 	static dispatch_once_t once;
 	dispatch_once(&once, ^{
 		gV1 = [NSMutableDictionary dictionary];
+		gOffline = [NSMutableDictionary dictionary];
 		[NSURLProtocol registerClass:TTAProtocol.class];
 		Class cfg = object_getClass(NSURLSessionConfiguration.defaultSessionConfiguration);
 		Method m = class_getInstanceMethod(cfg, @selector(protocolClasses));
