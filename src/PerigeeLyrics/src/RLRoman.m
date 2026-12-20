@@ -24,19 +24,34 @@ static NSString *RLParticle(NSString *t) { return @{ @"は": @"わ", @"へ": @"�
 
 static NSString *RLToLatin(NSString *s) { return [s stringByApplyingTransform:NSStringTransformToLatin reverse:NO] ?: s; }
 
-static NSString *RLJapaneseLatin(NSString *s) {
-	CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)s, CFRangeMake(0, s.length), kCFStringTokenizerUnitWord, (__bridge CFLocaleRef)[NSLocale localeWithLocaleIdentifier:@"ja"]);
-	NSMutableArray *words = [NSMutableArray array];
-	CFIndex at = 0;
+static BOOL RLPinyin(NSString *latin) {
+	NSString *d = latin.lowercaseString.decomposedStringWithCanonicalMapping;
+	return [d rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"\u0300\u0301\u030C\u0308xq"]].location != NSNotFound || [d containsString:@"zh"];
+}
+
+// kanji-only text reads as Chinese without Japanese before it
+static void RLJaTokens(NSString *s, void (^each)(NSRange r, NSString *latin)) {
+	NSString *pad = @"これは、", *t = [pad stringByAppendingString:s];
+	CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)t, CFRangeMake(0, t.length), kCFStringTokenizerUnitWord, (__bridge CFLocaleRef)[NSLocale localeWithLocaleIdentifier:@"ja"]);
 	while (CFStringTokenizerAdvanceToNextToken(tok) != kCFStringTokenizerTokenNone) {
 		CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
-		if (r.location > at) [words addObject:RLToLatin([s substringWithRange:NSMakeRange(at, r.location - at)])];
-		NSString *latin = CFBridgingRelease(CFStringTokenizerCopyCurrentTokenAttribute(tok, kCFStringTokenizerAttributeLatinTranscription)), *particle = RLParticle([s substringWithRange:NSMakeRange(r.location, r.length)]);
-		[words addObject:particle ? RLToLatin(particle) : latin.length ? latin : RLToLatin([s substringWithRange:NSMakeRange(r.location, r.length)])];
-		at = r.location + r.length;
+		if (r.location < (CFIndex)pad.length) continue;
+		NSString *latin = CFBridgingRelease(CFStringTokenizerCopyCurrentTokenAttribute(tok, kCFStringTokenizerAttributeLatinTranscription));
+		each(NSMakeRange(r.location - pad.length, r.length), latin.length && !RLPinyin(latin) ? latin : nil);
 	}
 	CFRelease(tok);
-	if (at < (CFIndex)s.length) [words addObject:RLToLatin([s substringFromIndex:at])];
+}
+
+static NSString *RLJapaneseLatin(NSString *s) {
+	NSMutableArray *words = [NSMutableArray array];
+	__block NSUInteger at = 0;
+	RLJaTokens(s, ^(NSRange r, NSString *latin) {
+		if (r.location > at) [words addObject:RLToLatin([s substringWithRange:NSMakeRange(at, r.location - at)])];
+		NSString *particle = RLParticle([s substringWithRange:r]);
+		[words addObject:particle ? RLToLatin(particle) : latin ?: RLToLatin([s substringWithRange:r])];
+		at = NSMaxRange(r);
+	});
+	if (at < s.length) [words addObject:RLToLatin([s substringFromIndex:at])];
 	return [words componentsJoinedByString:@" "];
 }
 
@@ -70,24 +85,18 @@ static NSString *RLKanaHangul(NSString *s) {
 }
 
 static NSString *RLJapaneseHangul(NSString *s) {
-	CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)s, CFRangeMake(0, s.length), kCFStringTokenizerUnitWord, (__bridge CFLocaleRef)[NSLocale localeWithLocaleIdentifier:@"ja"]);
 	NSMutableString *out = [NSMutableString string];
-	CFIndex at = 0;
-	while (CFStringTokenizerAdvanceToNextToken(tok) != kCFStringTokenizerTokenNone) {
-		CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
+	__block NSUInteger at = 0;
+	RLJaTokens(s, ^(NSRange r, NSString *latin) {
 		if (r.location > at) [out appendString:RLKanaHangul([s substringWithRange:NSMakeRange(at, r.location - at)])];
-		NSString *word = [s substringWithRange:NSMakeRange(r.location, r.length)], *kana = RLParticle(word);
+		NSString *word = [s substringWithRange:r], *kana = RLParticle(word);
 		BOOL han = NO;
 		for (NSUInteger i = 0; i < word.length && !han; i++) han = !RLKana([word characterAtIndex:i]) && [NSCharacterSet.letterCharacterSet characterIsMember:[word characterAtIndex:i]];
-		if (!kana && han) {
-			NSString *latin = CFBridgingRelease(CFStringTokenizerCopyCurrentTokenAttribute(tok, kCFStringTokenizerAttributeLatinTranscription));
-			kana = latin.length ? [latin stringByApplyingTransform:NSStringTransformLatinToHiragana reverse:NO] : nil;
-		}
+		if (!kana && han && latin) kana = [latin stringByApplyingTransform:NSStringTransformLatinToHiragana reverse:NO];
 		[out appendString:RLKanaHangul(kana ?: word)];
-		at = r.location + r.length;
-	}
-	CFRelease(tok);
-	if (at < (CFIndex)s.length) [out appendString:RLKanaHangul([s substringFromIndex:at])];
+		at = NSMaxRange(r);
+	});
+	if (at < s.length) [out appendString:RLKanaHangul([s substringFromIndex:at])];
 	return out;
 }
 
@@ -198,26 +207,22 @@ static void RLRubySyls(NSArray<RLSyl *> *syls) {
 	for (RLSyl *s in syls) [starts addObject:@(at)], at += s.text.length;
 	NSMutableArray<NSMutableArray *> *found = [NSMutableArray array];
 	for (NSUInteger k = 0; k < syls.count; k++) [found addObject:[NSMutableArray array]];
-	CFStringTokenizerRef tok = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)line, CFRangeMake(0, line.length), kCFStringTokenizerUnitWord, (__bridge CFLocaleRef)[NSLocale localeWithLocaleIdentifier:@"ja"]);
-	while (CFStringTokenizerAdvanceToNextToken(tok) != kCFStringTokenizerTokenNone) {
-		CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
-		NSString *word = [line substringWithRange:NSMakeRange(r.location, r.length)];
+	NSCharacterSet *notKana = [NSCharacterSet characterSetWithRange:NSMakeRange(0x3040, 0x30FF - 0x3040 + 1)].invertedSet;
+	RLJaTokens(line, ^(NSRange r, NSString *latin) {
+		NSString *word = [line substringWithRange:r];
 		BOOL any = NO;
 		for (NSUInteger i = 0; i < word.length && !any; i++) any = RLHan([word characterAtIndex:i]);
-		if (!any) continue;
-		NSString *latin = CFBridgingRelease(CFStringTokenizerCopyCurrentTokenAttribute(tok, kCFStringTokenizerAttributeLatinTranscription));
-		NSString *reading = latin.length ? [latin stringByApplyingTransform:NSStringTransformLatinToHiragana reverse:NO] : nil;
+		NSString *reading = any && latin ? [latin stringByApplyingTransform:NSStringTransformLatinToHiragana reverse:NO] : nil;
+		if (!reading.length || [reading rangeOfCharacterFromSet:notKana].location != NSNotFound) return;
 		NSString *plain = [word stringByApplyingTransform:NSStringTransformHiraganaToKatakana reverse:YES] ?: word;
-		if (!reading.length || [reading rangeOfCharacterFromSet:[NSCharacterSet characterSetWithRange:NSMakeRange('A', 'z' - 'A' + 1)]].location != NSNotFound) continue;
 		NSUInteger a = 0, b = 0, n = word.length, m = reading.length;
 		while (a < n && a < m && !RLHan([word characterAtIndex:a]) && [plain characterAtIndex:a] == [reading characterAtIndex:a]) a++;
 		while (b < n - a && b < m - a && !RLHan([word characterAtIndex:n - 1 - b]) && [plain characterAtIndex:n - 1 - b] == [reading characterAtIndex:m - 1 - b]) b++;
-		if (n - a - b == 0 || m - a - b == 0) continue;
+		if (n - a - b == 0 || m - a - b == 0) return;
 		NSUInteger loc = r.location + a, k = 0;
 		while (k + 1 < syls.count && starts[k + 1].unsignedIntegerValue <= loc) k++;
 		[found[k] addObject:@[ @(loc - starts[k].unsignedIntegerValue), @(n - a - b), [reading substringWithRange:NSMakeRange(a, m - a - b)] ]];
-	}
-	CFRelease(tok);
+	});
 	[syls enumerateObjectsUsingBlock:^(RLSyl *s, NSUInteger k, BOOL *stop) { s.ruby = found[k].count ? found[k] : nil; }];
 }
 

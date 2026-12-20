@@ -354,6 +354,12 @@ static CGFloat RLRowWidth(NSArray<NSArray<RLSlot *> *> *row) {
 				if (m->at < end && m->at + MAX(1, m->text.length) > g) [covered addObject:m];
 			[over addObject:covered];
 		}
+		RLSlot *last = nil;
+		for (RLSlot *s in ruby) {
+			CGFloat from = last && last->rect.origin.y == s->rect.origin.y ? CGRectGetMaxX(last->rect) + round(rubyFont.pointSize * 0.3) : -INFINITY;
+			if (s->rect.origin.x < from) s->rect.origin.x = from;
+			last = s;
+		}
 		_ruby = ruby;
 		_rubyOver = over;
 	}
