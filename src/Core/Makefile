@@ -13,6 +13,7 @@ TidalCore_CFLAGS += -DTT_BUILD='@"$(TT_BUILD)"'
 endif
 TidalCore_LDFLAGS = -Wl,-sectcreate,__TEXT,__lang,lang.plist
 TidalCore_FRAMEWORKS = UIKit UniformTypeIdentifiers OSLog CoreGraphics WebKit AuthenticationServices Security AVFoundation CoreMedia MediaToolbox
+TidalCore_LIBRARIES = sqlite3
 TidalCore_USE_MODULES = 0
 
 include $(THEOS_MAKE_PATH)/tweak.mk

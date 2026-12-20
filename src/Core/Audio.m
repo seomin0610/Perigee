@@ -6,6 +6,7 @@
 #import <os/log.h>
 #import <stdatomic.h>
 #import <mach/mach_time.h>
+#import <sqlite3.h>
 #import "FlacMP4.h"
 #import "FragMP4.h"
 #import "TTAudio.h"
@@ -208,8 +209,32 @@ static NSDictionary *TTACached(NSString *track, NSString *quality) {
 	return nil;
 }
 
+static sqlite3_stmt *TTAOfflineQuery(sqlite3 **h, const char *sql) {
+	NSURL *db = [[NSFileManager.defaultManager URLsForDirectory:NSApplicationSupportDirectory inDomains:NSUserDomainMask].firstObject URLByAppendingPathComponent:@"Offliner/offline.sqlite"];
+	sqlite3_stmt *st = NULL;
+	if (sqlite3_open_v2(db.fileSystemRepresentation, h, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK && sqlite3_busy_timeout(*h, 500) == SQLITE_OK &&
+	    sqlite3_prepare_v2(*h, sql, -1, &st, NULL) == SQLITE_OK)
+		return st;
+	return NULL;
+}
+
+static NSSet<NSString *> *TTADownloaded(void) {
+	NSMutableSet<NSString *> *ids = [NSMutableSet set];
+	sqlite3 *h = NULL;
+	sqlite3_stmt *st = TTAOfflineQuery(&h, "SELECT resource_id FROM offline_item WHERE resource_type = 'tracks' AND media_bookmark IS NOT NULL");
+	while (st && sqlite3_step(st) == SQLITE_ROW)
+		if (sqlite3_column_text(st, 0)) [ids addObject:@((const char *)sqlite3_column_text(st, 0))];
+	sqlite3_finalize(st);
+	sqlite3_close(h);
+	return ids;
+}
+
+static NSString *TTATrackOf(NSString *name) { return [name componentsSeparatedByString:@"-"].firstObject; }
+
 static void TTAPrune(NSURL *dir) {
 	long long limit = atomic_load(&gCacheBytes), total = 0;
+	NSSet<NSString *> *offline = TTADownloaded();
+	NSDate *recent = [NSDate dateWithTimeIntervalSinceNow:-600];
 	NSFileManager *fm = NSFileManager.defaultManager;
 	NSDate * (^date)(NSURL *) = ^NSDate *(NSURL *u) {
 		NSDate *d;
@@ -222,6 +247,10 @@ static void TTAPrune(NSURL *dir) {
 	NSUInteger n = 0;
 	for (NSURL *u in files) {
 		if ([u.pathExtension isEqualToString:@"json"]) continue;
+		if ([offline containsObject:TTATrackOf(u.lastPathComponent)] && !gStreams[u.lastPathComponent] && [date(u) compare:recent] == NSOrderedAscending) {
+			[fm removeItemAtURL:u error:nil];
+			continue;
+		}
 		NSNumber *size;
 		[u getResourceValue:&size forKey:NSURLFileSizeKey error:nil];
 		total += size.longLongValue;
@@ -660,6 +689,7 @@ static void TTAPrefetch(NSArray<NSString *> *tracks, NSUInteger limit) {
 		if (!token) return;
 		dispatch_async(TTAQueue(), ^{
 			NSNumber *now = @(CFAbsoluteTimeGetCurrent());
+			NSSet<NSString *> *offline = TTADownloaded();
 			NSUInteger fresh = 0;
 			for (NSString *track in tracks) {
 				NSString *key = [NSString stringWithFormat:@"%@-%@", track, want];
@@ -669,7 +699,7 @@ static void TTAPrefetch(NSArray<NSString *> *tracks, NSUInteger limit) {
 					gHeads[key] = h;
 					continue;
 				}
-				if (TTACached(track, want)) continue;
+				if (TTACached(track, want) || [offline containsObject:track]) continue;
 				fresh++;
 				gHeads[key] = @{ @"at": now, @"seen": now };
 				[TTAInfoTask(track, want, token, atomic_load(&gHeadWifi), ^(NSArray<NSURL *> *parts, NSDictionary *info, NSString *name, NSString *why) {
