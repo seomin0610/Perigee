@@ -97,6 +97,8 @@ NSArray<RLLine *> *RLParseLrclib(NSData *d);
 NSArray<RLLine *> *RLParseTTML(NSData *d, BOOL romanize);
 NSArray<RLLine *> *RLParseMxm(NSData *d);
 NSArray<RLLine *> *RLParseSpicy(NSData *d, BOOL romanize, NSAttributedString **credit);
+NSArray<RLLine *> *RLParseUnison(NSData *d, BOOL romanize, NSAttributedString **credit);
+NSMutableAttributedString *RLProvidedBy(NSString *name, NSURL *url);
 void RLRomanize(NSArray<RLLine *> *lines, BOOL below);
 void RLFurigana(NSArray<RLLine *> *lines);
 NSArray<RLSyl *> *RLUnits(RLLine *l, double next, BOOL split, double *end);

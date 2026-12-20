@@ -152,12 +152,45 @@ NSData *RLUnisonGet(NSString *title, NSString *artist, double duration) {
 	NSDictionary *data = RLAs(RLDig(RLJSON(d), @[ @"data" ]), NSDictionary.class);
 	NSString *ttml = [data[@"format"] isEqual:@"ttml"] && RLSameLength(RLNumOf(data[@"duration"]), duration) ? RLAs(data[@"lyrics"], NSString.class) : nil;
 	RLLog(@"unison: %ld %@", (long)st, ttml ? data[@"syncType"] : @"none");
-	return [ttml dataUsingEncoding:NSUTF8StringEncoding];
+	return ttml ? d : nil;
 }
+
+static NSURL *RLLinkTo(NSString *base, NSString *tail) {
+	return tail.length ? [NSURL URLWithString:[base stringByAppendingString:[tail stringByAddingPercentEncodingWithAllowedCharacters:NSCharacterSet.alphanumericCharacterSet]]] : nil;
+}
+
+static NSAttributedString *RLLinked(NSString *text, NSURL *url) {
+	return [[NSAttributedString alloc] initWithString:text attributes:url ? @{ NSLinkAttributeName: url } : @{}];
+}
+
+NSMutableAttributedString *RLProvidedBy(NSString *name, NSURL *url) {
+	NSString *head = [NSString stringWithFormat:RLL(@"Lyrics provided by %@"), @"%@"];
+	NSRange at = [head rangeOfString:@"%@"];
+	if (at.location == NSNotFound) at = NSMakeRange(head.length, 0);
+	NSMutableAttributedString *out = [[NSMutableAttributedString alloc] initWithString:head];
+	[out replaceCharactersInRange:at withAttributedString:RLLinked(name, url)];
+	return out;
+}
+
+NSArray<RLLine *> *RLParseUnison(NSData *d, BOOL romanize, NSAttributedString **credit) {
+	NSDictionary *data = RLAs(RLDig(RLJSON(d), @[ @"data" ]), NSDictionary.class);
+	if (!data) return RLParseTTML(d, romanize);
+	NSMutableAttributedString *out = RLProvidedBy(@"Unison", RLLinkTo(@"https://unison.betterlyrics.org/song/", RLAs(data[@"videoId"], NSString.class)));
+	NSString *name = RLAs(RLDig(data, @[ @"submitter", @"displayName" ]), NSString.class);
+	if (name.length) {
+		[out appendAttributedString:[[NSAttributedString alloc] initWithString:RLL(@", submitted by ")]];
+		[out appendAttributedString:RLLinked(name, RLLinkTo(@"https://unison.betterlyrics.org/curator/", RLAs(RLDig(data, @[ @"submitter", @"keyId" ]), NSString.class)))];
+	}
+	*credit = out;
+	NSString *ttml = RLAs(data[@"lyrics"], NSString.class);
+	return ttml.length ? RLParseTTML([ttml dataUsingEncoding:NSUTF8StringEncoding], romanize) : nil;
+}
+
+static NSDictionary *RLBiniAgent(void) { return @{ @"User-Agent": @"PerigeeLyrics (+https://github.com/seomin0610/Perigee; perigee@waterwave.space)" }; }
 
 static NSDictionary *RLBiniFind(NSDictionary *q, NSString *isrc, double duration, NSString *lead, NSInteger *st) {
 	NSData *d;
-	*st = RLGet([@"https://lrc.red/api/v1?" stringByAppendingString:RLQuery(q)], nil, 8, &d);
+	*st = RLGet([@"https://lrc.red/api/v1?" stringByAppendingString:RLQuery(q)], RLBiniAgent(), 8, &d);
 	NSDictionary *best;
 	NSInteger bestScore = -1;
 	for (NSDictionary *r in RLAs(RLDig(RLJSON(d), @[ @"results" ]), NSArray.class)) {
@@ -175,7 +208,7 @@ static NSDictionary *RLBiniFind(NSDictionary *q, NSString *isrc, double duration
 NSData *RLBiniGet(NSString *title, NSString *artist, NSString *isrc, double duration) {
 	NSData *ttml;
 	NSInteger st;
-	if (isrc.length && (st = RLGet([NSString stringWithFormat:@"https://lrc.red/s/%@.ttml", RLEnc(isrc)], nil, 8, &ttml)) == 200) {
+	if (isrc.length && (st = RLGet([NSString stringWithFormat:@"https://lrc.red/s/%@.ttml", RLEnc(isrc)], RLBiniAgent(), 8, &ttml)) == 200) {
 		RLLog(@"binilyrics: isrc %@", isrc);
 		return ttml;
 	}
@@ -190,7 +223,7 @@ NSData *RLBiniGet(NSString *title, NSString *artist, NSString *isrc, double dura
 		best = RLBiniFind(q, isrc, duration, lead, &st);
 	}
 	if (!best) { RLLog(@"binilyrics: %ld, no match", (long)st); return nil; }
-	st = RLGet(best[@"lyricsUrl"], nil, 8, &ttml);
+	st = RLGet(best[@"lyricsUrl"], RLBiniAgent(), 8, &ttml);
 	RLLog(@"binilyrics: %ld %@", (long)st, best[@"timing_type"]);
 	return st == 200 ? ttml : nil;
 }

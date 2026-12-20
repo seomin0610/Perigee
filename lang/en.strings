@@ -373,7 +373,6 @@
 "Imported fonts stay in the list." = "Imported fonts stay in the list.";
 "Remove" = "Remove";
 "%lu file(s) couldn't be read as fonts." = "%lu file(s) couldn't be read as fonts.";
-"Lyrics provided by %@" = "Lyrics provided by %@";
 "Unsynced" = "Unsynced";
 "Line sync" = "Line sync";
 "Evenly split" = "Evenly split";
@@ -491,6 +490,8 @@
 "Virgin" = "Virgin";
 "Flying Fish" = "Flying Fish";
 "Little Fox" = "Little Fox";
+"Lyrics provided by %@" = "Lyrics provided by %@";
+", submitted by " = ", submitted by ";
 "Lyrics provided by Spicy Lyrics" = "Lyrics provided by Spicy Lyrics";
 "Lyrics provided by %@ via Spicy Lyrics" = "Lyrics provided by %@ via Spicy Lyrics";
 "Lyrics via Spicy Lyrics, source unknown" = "Lyrics via Spicy Lyrics, source unknown";

@@ -316,6 +316,7 @@ static NSArray<RLLine *> *RLParseAs(NSString *source, NSData *d, BOOL romanize) 
 		NSAttributedString *c;
 		NSArray *lines = [source isEqualToString:@"musixmatch"] ? RLParseMxm(d)
 			: [source isEqualToString:@"spicy"] ? RLParseSpicy(d, roman, &c)
+			: [source isEqualToString:@"unison"] ? RLParseUnison(d, roman, &c)
 			: [source isEqualToString:@"lrclib"] || [source isEqualToString:@"kugou"] ? RLParseLrclib(d)
 			: [source isEqualToString:@"youlyplus"] ? RLParseYouly(d)
 			: [source isEqualToString:@"paxsenix"] ? RLParsePax(d, roman)
@@ -334,7 +335,7 @@ static NSArray<RLLine *> *RLParseAs(NSString *source, NSData *d, BOOL romanize) 
 	if (romanize) RLRomanize(lines, below);
 	if (RLBool(@"furigana", NO)) RLFurigana(lines);
 	objc_setAssociatedObject(lines, @selector(RLSourceName:), RLSourceLabel(source), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-	objc_setAssociatedObject(lines, @selector(RLCredit:), credit ?: [[NSAttributedString alloc] initWithString:[NSString stringWithFormat:RLL(@"Lyrics provided by %@"), RLSourceLabel(source)]], OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+	objc_setAssociatedObject(lines, @selector(RLCredit:), credit ?: [source isEqualToString:@"binilyrics"] ? RLProvidedBy(@"BiniLyrics (lrc.red)", [NSURL URLWithString:@"https://lrc.red"]) : RLProvidedBy(RLSourceLabel(source), nil), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 	return lines;
 }
 
@@ -469,7 +470,7 @@ static BOOL RLSameWords(NSSet *a, NSSet *b) {
 @property (nonatomic) NSSet<NSString *> *grams;
 @property (nonatomic) NSDictionary<NSString *, NSNumber *> *starts;
 @property (nonatomic) NSDate *fetched;
-@property (nonatomic) BOOL stale;
+@property (nonatomic) NSMutableArray<NSString *> *stale;
 @end
 @implementation RLJob
 @end
@@ -692,6 +693,7 @@ static void RLDeliver(NSArray *dones, NSArray *lines) {
 static RLJob *RLFromDisk(NSString *base, BOOL romanize) {
 	RLJob *j = [RLJob new];
 	j.seen = [NSMutableArray array];
+	j.stale = [NSMutableArray array];
 	NSFileManager *fm = NSFileManager.defaultManager;
 	for (NSString *source in kRLSources) {
 		NSString *path = RLDiskFile(base, source);
@@ -699,9 +701,10 @@ static RLJob *RLFromDisk(NSString *base, BOOL romanize) {
 		if (!d) continue;
 		if ([source isEqualToString:@"spicy"] && (!d.length || RLSpicyOld(path))) {
 			if (d.length) [NSData.data writeToFile:path atomically:NO];
-			j.stale = YES;
+			[j.stale addObject:source];
 			continue;
 		}
+		if ([source isEqualToString:@"unison"] && d.length && *(const char *)d.bytes != '{') [j.stale addObject:source];
 		RLJob *c = RLCandidate(source, d, romanize);
 		if (!c) continue;
 		double t = RLFetchedAt(path);
@@ -759,11 +762,13 @@ static void RLFetchIn(NSString *title, NSString *artist, NSString *isrc, double 
 			RLChoose(hit);
 			RLDeliver(@[ done ], hit.lines);
 			if (keep) RLDiskWrite(keep, hit.seen);
-			if (hit.stale) {
-				hit.stale = NO;
+			NSArray<NSString *> *stale = hit.stale;
+			hit.stale = nil;
+			for (NSString *s in stale) {
 				dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-					RLJob *c = RLCandidate(@"spicy", RLSpicyGet(title, artist, isrc, duration), romanize);
+					RLJob *c = RLCandidate(s, [s isEqualToString:@"spicy"] ? RLSpicyGet(title, artist, isrc, duration) : RLUnisonGet(title, artist, duration), romanize);
 					if (c) dispatch_async(queue, ^{
+						[hit.seen filterUsingPredicate:[NSPredicate predicateWithFormat:@"source != %@", s]];
 						[hit.seen addObject:c];
 						if (RLChoose(hit)) RLDeliver(@[ done ], hit.lines);
 						RLDiskWrite(base, hit.seen);
