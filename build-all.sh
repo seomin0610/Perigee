@@ -80,6 +80,8 @@ p = plistlib.load(open(f, 'rb'))
 p['MusicHapticsSupported'] = True
 p['UIFileSharingEnabled'] = True
 p['LSSupportsOpeningDocumentsInPlace'] = True
+p['UIBackgroundModes'] = sorted(set(p.get('UIBackgroundModes', [])) | {'processing'})
+p['BGTaskSchedulerPermittedIdentifiers'] = [p['CFBundleIdentifier'] + '.perigee.download.*']
 plistlib.dump(p, open(f, 'wb'), fmt=plistlib.FMT_BINARY)
 PY
 (cd "$tmp" && zip -q "$out" Payload/*/Info.plist "$exe")

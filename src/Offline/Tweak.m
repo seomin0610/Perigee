@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
+#import <BackgroundTasks/BackgroundTasks.h>
 #import <objc/runtime.h>
 #import <dlfcn.h>
 #import <os/log.h>
@@ -23,7 +24,7 @@ static NSString *gAuth;
 static NSMutableDictionary<NSString *, NSString *> *gTrackCollection;
 static NSMutableSet<NSString *> *gWriting;
 static NSMutableDictionary<NSString *, NSArray<NSURL *> *> *gDirect;
-static char kJob;
+static char kJob, kProgress;
 
 static NSString *OFL(NSString *en) {
 	static NSString *(*core)(NSString *);
@@ -589,7 +590,10 @@ static void OFDownload(AVAssetDownloadTask *t) {
 			@synchronized (gWriting) { [gWriting removeObject:dest.lastPathComponent]; }
 		}];
 	};
-	void (^progress)(double) = ^(double p) { [q addOperationWithBlock:^{ OFReport(d, s, t, p); }]; };
+	void (^progress)(double) = ^(double p) {
+		objc_setAssociatedObject(t, &kProgress, @(p), OBJC_ASSOCIATION_RETAIN);
+		[q addOperationWithBlock:^{ OFReport(d, s, t, p); }];
+	};
 	if (parts.count > 1) {
 		[NSFileManager.defaultManager createFileAtPath:dest.path contents:nil attributes:nil];
 		NSFileHandle *out = [NSFileHandle fileHandleForWritingToURL:dest error:nil];
@@ -629,6 +633,82 @@ static void OFTrap(AVAssetDownloadTask *t, NSURLSession *s, NSArray<NSURL *> *pa
 	object_setClass(t, sub);
 }
 
+#pragma mark - background
+
+static NSMutableSet<AVAssetDownloadTask *> *gActive;
+static NSUInteger gDone, gIdle;
+static NSString *gBGId, *gSong;
+static id gBG;
+static BOOL gNoBG;
+static dispatch_source_t gTick;
+
+static void OFBGEnd(BOOL ok) {
+	if (gBG) [gBG setTaskCompletedWithSuccess:ok];
+	else if (gBGId) [BGTaskScheduler.sharedScheduler cancelTaskRequestWithIdentifier:gBGId];
+	gBG = nil;
+	gBGId = nil;
+}
+
+static void OFTick(void) {
+	double part = 0;
+	for (AVAssetDownloadTask *t in gActive.allObjects) {
+		if (t.state >= NSURLSessionTaskStateCanceling) {
+			[gActive removeObject:t];
+			gDone++;
+			continue;
+		}
+		NSNumber *p = objc_getAssociatedObject(t, &kProgress);
+		part += p ? p.doubleValue : t.countOfBytesExpectedToReceive > 0 ? (double)t.countOfBytesReceived / t.countOfBytesExpectedToReceive : 0;
+	}
+	if (gActive.count) gIdle = 0;
+	else if (++gIdle >= 30) {
+		OFLog(@"downloads idle, %lu done", (unsigned long)gDone);
+		OFBGEnd(YES);
+		gDone = 0;
+		dispatch_source_cancel(gTick);
+		gTick = nil;
+		return;
+	}
+	NSProgress *pr = ((id<NSProgressReporting>)gBG).progress;
+	pr.totalUnitCount = (int64_t)(gDone + gActive.count) * 100 + 1;
+	pr.completedUnitCount = (int64_t)gDone * 100 + (int64_t)(part * 100);
+}
+
+static void OFKeepAlive(AVAssetDownloadTask *t, NSString *song) {
+	dispatch_async(dispatch_get_main_queue(), ^{
+		[gActive addObject:t];
+		gSong = song ?: @"";
+		if (!gTick) {
+			gTick = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_main_queue());
+			dispatch_source_set_timer(gTick, DISPATCH_TIME_NOW, NSEC_PER_SEC, NSEC_PER_SEC / 4);
+			dispatch_source_set_event_handler(gTick, ^{ OFTick(); });
+			dispatch_resume(gTick);
+		}
+		if (gBG) return [gBG updateTitle:OFL(@"Downloading") subtitle:gSong];
+		if (gBGId || gNoBG || UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+		if (@available(iOS 26.0, *)) {
+			NSString *ident = [NSString stringWithFormat:@"%@.perigee.download.%@", NSBundle.mainBundle.bundleIdentifier, NSUUID.UUID.UUIDString];
+			gNoBG = ![BGTaskScheduler.sharedScheduler registerForTaskWithIdentifier:ident usingQueue:dispatch_get_main_queue() launchHandler:^(BGTask *task) {
+				if (![ident isEqual:gBGId]) return [task setTaskCompletedWithSuccess:YES];
+				OFLog(@"background downloads running");
+				gBG = task;
+				task.expirationHandler = ^{
+					dispatch_async(dispatch_get_main_queue(), ^{
+						OFLog(@"background downloads expired");
+						if (gBG == task) OFBGEnd(NO);
+					});
+				};
+				[gBG updateTitle:OFL(@"Downloading") subtitle:gSong];
+			}];
+			if (gNoBG) return OFLog(@"background downloads not permitted: %@", ident);
+			BGContinuedProcessingTaskRequest *r = [[BGContinuedProcessingTaskRequest alloc] initWithIdentifier:ident title:OFL(@"Downloading") subtitle:gSong];
+			NSError *e;
+			if ([BGTaskScheduler.sharedScheduler submitTaskRequest:r error:&e]) gBGId = ident;
+			OFLog(@"background downloads %@: %@", ident, e ?: @"submitted");
+		}
+	});
+}
+
 typedef AVAssetDownloadTask *(*OFMakeTaskIMP)(id, SEL, AVURLAsset *, NSString *, NSData *, NSDictionary *);
 static OFMakeTaskIMP orig_makeTask, orig_baseMakeTask;
 
@@ -641,6 +721,7 @@ static AVAssetDownloadTask *OFMakeTask(OFMakeTaskIMP orig, NSURLSession *self, S
 		if (parts) [gDirect removeObjectForKey:url];
 	}
 	if (t && parts) OFTrap(t, self, parts);
+	if (t) OFKeepAlive(t, title);
 	return t;
 }
 static AVAssetDownloadTask *hook_makeTask(id self, SEL _cmd, AVURLAsset *asset, NSString *title, NSData *art, NSDictionary *options) {
@@ -655,6 +736,7 @@ __attribute__((constructor)) static void OFInit(void) {
 	gDirect = [NSMutableDictionary dictionary];
 	gTrackCollection = [NSMutableDictionary dictionary];
 	gWriting = [NSMutableSet set];
+	gActive = [NSMutableSet set];
 	[NSUserDefaults.standardUserDefaults removeObjectForKey:@"tt.offline.files"];
 	OFCleanupSoon();
 	[NSURLProtocol registerClass:OFProtocol.class];
