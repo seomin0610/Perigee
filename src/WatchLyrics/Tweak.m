@@ -1460,7 +1460,7 @@ static void WLNowPlaying(NSDictionary *info, id<WLPlayer> p) {
 @end
 
 static WLLink *gLink;
-static BOOL gForceTr, gAsking;
+static BOOL gForceTr, gAsking, gWantCfg = YES;
 static NSDictionary *gPhone;
 static NSArray<NSArray<NSString *> *> *gPhoneItems;
 static double gPhoneAt, gAskAt;
@@ -1511,6 +1511,10 @@ static void WLApplySettings(NSDictionary *ctx) {
 
 static void WLPhoneReply(NSDictionary *r) {
 	if (![r isKindOfClass:NSDictionary.class]) return;
+	if ([r[@"cfg"] isKindOfClass:NSDictionary.class]) {
+		gWantCfg = NO;
+		WLApplySettings(r[@"cfg"]);
+	}
 	if ([r[@"items"] isKindOfClass:NSArray.class]) gPhoneItems = r[@"items"];
 	gPhone = r;
 	gPhoneAt = WLUptime();
@@ -1523,6 +1527,7 @@ static void WLAskPhone(NSDictionary *extra) {
 	gAskAt = WLUptime();
 	NSMutableDictionary *m = [NSMutableDictionary dictionaryWithObject:@1 forKey:@"q"];
 	if (gPhone[@"sig"] && gPhoneItems) m[@"sig"] = gPhone[@"sig"];
+	if (gWantCfg) m[@"cfg"] = @1;
 	[m addEntriesFromDictionary:extra];
 	[s sendMessage:m replyHandler:^(NSDictionary *r) {
 		dispatch_async(dispatch_get_main_queue(), ^{ gAsking = NO; WLPhoneReply(r); });
@@ -1596,12 +1601,6 @@ static void WLQueueSet(BOOL phone) {
 @implementation WLLink
 - (void)session:(WCSession *)s activationDidCompleteWithState:(WCSessionActivationState)state error:(NSError *)error {
 	WLLog(@"phone link %ld %@", (long)state, error.localizedDescription ?: @"");
-	NSDictionary *ctx = s.receivedApplicationContext;
-	dispatch_async(dispatch_get_main_queue(), ^{ WLApplySettings(ctx); });
-}
-
-- (void)session:(WCSession *)s didReceiveApplicationContext:(NSDictionary *)ctx {
-	dispatch_async(dispatch_get_main_queue(), ^{ WLApplySettings(ctx); });
 }
 
 - (void)tap:(id<WLTap>)g {
@@ -1669,7 +1668,7 @@ static void WLTick(void) {
 
 	double t = WLLyricTime();
 	BOOL phone = !title.length && WLPhoneOn();
-	if (!title.length && WLUptime() - gAskAt > ([gPhone[@"on"] boolValue] ? 2 : 10)) WLAskPhone(nil);
+	if ((gWantCfg || !title.length) && WLUptime() - gAskAt > (gWantCfg || [gPhone[@"on"] boolValue] ? 2 : 10)) WLAskPhone(nil);
 
 	id<WLView> w = WLWindow(app);
 	if (w) WLHookAlwaysOn((id<WLAlwaysOn>)w);
@@ -1731,7 +1730,10 @@ __attribute__((constructor)) static void WLInit(void) {
 		WLInvalidate();
 	});
 	for (NSString *n in @[ @"UIApplicationDidBecomeActiveNotification", @"WKApplicationDidBecomeActiveNotification", @"UIApplicationWillEnterForegroundNotification", @"WKApplicationWillEnterForegroundNotification" ])
-		WLObserve(n.UTF8String, ^(NSNotification *n) { WLRun(YES); });
+		WLObserve(n.UTF8String, ^(NSNotification *n) {
+			gWantCfg = YES;
+			WLRun(YES);
+		});
 	for (NSString *n in @[ @"UIApplicationDidEnterBackgroundNotification", @"WKApplicationDidEnterBackgroundNotification" ])
 		WLObserve(n.UTF8String, ^(NSNotification *n) { WLRun(NO); });
 	dispatch_async(dispatch_get_main_queue(), ^{ WLRun(YES); });
