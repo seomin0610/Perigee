@@ -8,6 +8,7 @@
 #import <dlfcn.h>
 #import <os/log.h>
 #import <QuartzCore/QuartzCore.h>
+#import <sqlite3.h>
 #import "Analyze.h"
 #import "Scene.h"
 
@@ -432,20 +433,45 @@ static void HTUse(NSString *track, NSDictionary *d) {
 
 static NSString *gRunning;
 
+static NSURL *HTOffline(NSString *track) {
+	NSString *db = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject stringByAppendingPathComponent:@"Offliner/offline.sqlite"];
+	sqlite3 *h = NULL;
+	sqlite3_stmt *st;
+	NSData *b = nil;
+	if (sqlite3_open_v2(db.fileSystemRepresentation, &h, SQLITE_OPEN_READONLY, NULL) == SQLITE_OK &&
+	    (sqlite3_busy_timeout(h, 2000), sqlite3_prepare_v2(h, "SELECT media_bookmark FROM offline_item WHERE resource_type = 'tracks' AND resource_id = ?", -1, &st, NULL)) == SQLITE_OK) {
+		sqlite3_bind_text(st, 1, track.UTF8String, -1, SQLITE_TRANSIENT);
+		if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_type(st, 0) == SQLITE_BLOB) b = [NSData dataWithBytes:sqlite3_column_blob(st, 0) length:sqlite3_column_bytes(st, 0)];
+		sqlite3_finalize(st);
+	}
+	sqlite3_close(h);
+	NSURL *u = b ? [NSURL URLByResolvingBookmarkData:b options:NSURLBookmarkResolutionWithoutUI relativeToURL:nil bookmarkDataIsStale:NULL error:nil] : nil;
+	return u.isFileURL && [NSFileManager.defaultManager fileExistsAtPath:u.path] ? u : nil;
+}
+
 static void HTRun(NSString *track) {
 	gRunning = track;
-	HTFetch(track, ^(NSURL *file) {
-		dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-			NSDictionary *d = file ? HTAnalyzeFile(file) : nil;
-			if (file) [NSFileManager.defaultManager removeItemAtURL:file error:nil];
-			if (d) [d writeToURL:HTCache(track) error:nil];
-			if (!d) HTLog(@"%@: no audio", track);
-			dispatch_async(dispatch_get_main_queue(), ^{
-				if ([gRunning isEqualToString:track]) gRunning = nil;
-				if (d) return HTUse(track, d);
-				if (![track isEqualToString:gTrack]) return;
-				gLoad = HTFailed;
-				gFailedAt = CACurrentMediaTime();
+	void (^finish)(NSDictionary *) = ^(NSDictionary *d) {
+		if (d) [d writeToURL:HTCache(track) error:nil];
+		if (!d) HTLog(@"%@: no audio", track);
+		dispatch_async(dispatch_get_main_queue(), ^{
+			if ([gRunning isEqualToString:track]) gRunning = nil;
+			if (d) return HTUse(track, d);
+			if (![track isEqualToString:gTrack]) return;
+			gLoad = HTFailed;
+			gFailedAt = CACurrentMediaTime();
+		});
+	};
+	dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+		NSURL *local = HTOffline(track);
+		NSDictionary *d = local ? HTAnalyzeFile(local) : nil;
+		if (local) HTLog(@"%@: downloaded file %@", track, d ? @"analysed" : @"unreadable");
+		if (d) return finish(d);
+		HTFetch(track, ^(NSURL *file) {
+			dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+				NSDictionary *d = file ? HTAnalyzeFile(file) : nil;
+				if (file) [NSFileManager.defaultManager removeItemAtURL:file error:nil];
+				finish(d);
 			});
 		});
 	});
