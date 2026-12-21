@@ -227,27 +227,34 @@ static BOOL QSPlaying(void) {
 
 static void QSEngineUp(BOOL start) {
 	@synchronized (AVAudioEngine.class) {
-		if (!gEngine) {
-			gEngine = [AVAudioEngine new];
-			AVAudioFormat *f = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:kRate channels:kCh interleaved:NO];
-			AVAudioSourceNode *src = [[AVAudioSourceNode alloc] initWithFormat:f renderBlock:^OSStatus(BOOL *silence, const AudioTimeStamp *ts, AVAudioFrameCount n, AudioBufferList *abl) {
-				return QSRender(silence, ts, n, abl);
-			}];
-			[gEngine attachNode:src];
-			[gEngine connect:src to:gEngine.mainMixerNode format:f];
-			[NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification object:gEngine queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
-				QSLog(@"engine: output changed");
-			}];
-			[gEngine prepare];
+		for (int attempt = 0; attempt < 2; attempt++) {
+			if (!gEngine) {
+				gEngine = [AVAudioEngine new];
+				AVAudioFormat *f = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32 sampleRate:kRate channels:kCh interleaved:NO];
+				AVAudioSourceNode *src = [[AVAudioSourceNode alloc] initWithFormat:f renderBlock:^OSStatus(BOOL *silence, const AudioTimeStamp *ts, AVAudioFrameCount n, AudioBufferList *abl) {
+					return QSRender(silence, ts, n, abl);
+				}];
+				[gEngine attachNode:src];
+				[gEngine connect:src to:gEngine.mainMixerNode format:f];
+				[NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification object:gEngine queue:nil usingBlock:^(NSNotification *note) {
+					QSLog(@"engine: output changed");
+				}];
+				[gEngine prepare];
+			}
+			if (!start || gEngine.isRunning) return;
+			double t0 = QSNow();
+			NSError *e;
+			if (![gEngine startAndReturnError:&e]) {
+				QSLog(@"engine: %@%@", e.localizedDescription, attempt ? @"" : @", rebuilding");
+				gEngine = nil;
+				continue;
+			}
+			double lat = AVAudioSession.sharedInstance.outputLatency;
+			atomic_store(&gOutLat, lat);
+			QSLog(@"engine: up in %.0f ms, output latency %.1f ms (engine says %.1f ms, buffer %.1f ms)", (QSNow() - t0) * 1000, lat * 1000,
+			      gEngine.outputNode.presentationLatency * 1000, AVAudioSession.sharedInstance.IOBufferDuration * 1000);
+			return;
 		}
-		if (!start || gEngine.isRunning) return;
-		double t0 = QSNow();
-		NSError *e;
-		if (![gEngine startAndReturnError:&e]) return QSLog(@"engine: %@", e.localizedDescription);
-		double lat = AVAudioSession.sharedInstance.outputLatency;
-		atomic_store(&gOutLat, lat);
-		QSLog(@"engine: up in %.0f ms, output latency %.1f ms (engine says %.1f ms, buffer %.1f ms)", (QSNow() - t0) * 1000, lat * 1000,
-		      gEngine.outputNode.presentationLatency * 1000, AVAudioSession.sharedInstance.IOBufferDuration * 1000);
 	}
 }
 
