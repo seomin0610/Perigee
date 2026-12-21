@@ -473,7 +473,7 @@ static void RLHideBackground(CALayer *layer, CALayer *root, CGRect bounds, int d
 		if ([l isKindOfClass:CAGradientLayer.class]) { RLCheckGradient((CAGradientLayer *)l); continue; }
 		CGRect frame = [l convertRect:l.bounds toLayer:root], r = CGRectIntersection(frame, bounds);
 		BOOL fill = l.backgroundColor && CGColorGetAlpha(l.backgroundColor) > 0.9 && !l.contents;
-		BOOL image = l.contents && CFGetTypeID((__bridge CFTypeRef)l.contents) == CGImageGetTypeID();
+		BOOL image = l.contents != nil;
 		BOOL full = (fill || image) && r.size.width * r.size.height >= bounds.size.width * bounds.size.height * 0.9;
 		BOOL patch = NO;
 		for (CALayer *bg in gHiddenFull)
