@@ -96,6 +96,7 @@ static void RLSync(void);
 static void RLSyncBackdrop(void);
 static void RLDumpPlayer(UIView *hv);
 static void RLCheckGradient(CAGradientLayer *g);
+static void RLHideNow(CALayer *l, NSString *what);
 static BOOL RLSameRGB(CGColorRef a, CGColorRef b);
 static void RLUntint(void);
 
@@ -462,6 +463,14 @@ static void RLUnhideContainers(void) {
 	}
 }
 
+static BOOL RLBlackOnly(NSArray *colors) {
+	for (id c in colors) {
+		CGFloat r, g, b, a;
+		if (![[UIColor colorWithCGColor:(__bridge CGColorRef)c] getRed:&r green:&g blue:&b alpha:&a] || MAX(r, MAX(g, b)) > 0.05) return NO;
+	}
+	return colors.count > 1;
+}
+
 static void RLHideBackground(CALayer *layer, CALayer *root, CGRect bounds, int depth) {
 	for (CALayer *l in layer.sublayers) {
 		if ([l.delegate isKindOfClass:RLLyricsView.class] || [l.delegate isKindOfClass:UIScrollView.class] || [l isKindOfClass:AVPlayerLayer.class]) continue;
@@ -470,8 +479,12 @@ static void RLHideBackground(CALayer *layer, CALayer *root, CGRect bounds, int d
 			continue;
 		}
 		if (l.hidden || [gHiddenBg containsObject:l]) continue;
-		if ([l isKindOfClass:CAGradientLayer.class]) { RLCheckGradient((CAGradientLayer *)l); continue; }
 		CGRect frame = [l convertRect:l.bounds toLayer:root], r = CGRectIntersection(frame, bounds);
+		if ([l isKindOfClass:CAGradientLayer.class]) {
+			if (frame.size.width > bounds.size.width * 1.5 && r.size.height >= bounds.size.height * 0.4 && RLBlackOnly(((CAGradientLayer *)l).colors)) RLHideNow(l, @"dark scrim");
+			else RLCheckGradient((CAGradientLayer *)l);
+			continue;
+		}
 		BOOL fill = l.backgroundColor && CGColorGetAlpha(l.backgroundColor) > 0.9 && !l.contents;
 		BOOL image = l.contents != nil;
 		BOOL full = (fill || image) && r.size.width * r.size.height >= bounds.size.width * bounds.size.height * 0.9;
@@ -634,10 +647,15 @@ static void RLRestoreBackground(void) {
 	gBgColor = NULL;
 }
 
-static RLBackdrop *RLMakeBackdrop(void) {
-	if (!gBackdrop && RLBool(@"backdrop", YES)) {
+static RLBackdrop *RLMakeBackdrop(BOOL plain) {
+	if (gBackdrop && gBackdrop.plain != plain) {
+		[gBackdrop removeFromSuperview];
+		gBackdrop = nil;
+	}
+	if (!gBackdrop) {
 		RLBackdrop *b = [[RLBackdrop alloc] initWithFrame:UIScreen.mainScreen.bounds];
 		if (b.ready) {
+			b.plain = plain;
 			gBackdrop = b;
 			[b setCover:RLStore.shared.artwork];
 		}
@@ -648,14 +666,15 @@ static RLBackdrop *RLMakeBackdrop(void) {
 static void RLSyncBackdrop(void) {
 	UIView *hv = gHost.viewIfLoaded;
 	RLCoverSync(hv.window && !RLCanvasCovering() ? hv : nil);
-	if (!hv.superview || !RLOnScreen(gHost, NO) || !RLBool(@"backdrop", YES)) {
+	BOOL kawarp = RLBool(@"backdrop", YES);
+	if (!hv.superview || !RLOnScreen(gHost, NO) || !(kawarp || (RLBool(@"canvas", YES) && RLCanvasHas()))) {
 		RLCanvasSync(nil, nil, NO);
 		[gBackdrop removeFromSuperview];
 		RLRestoreBackground();
 		return;
 	}
 	if (!gHiddenBg) gHiddenBg = [NSHashTable weakObjectsHashTable], gHiddenFull = [NSHashTable weakObjectsHashTable];
-	if (!RLMakeBackdrop()) return;
+	if (!RLMakeBackdrop(!kawarp)) return;
 	// nowPlayingInfo's artwork only changes once the next song has loaded; TIDAL's own cover changes on the skip
 	if (!RLStore.shared.artwork || RLStore.shared.between) {
 		id contents = RLCoverLayer(hv).contents;
@@ -672,8 +691,15 @@ static void RLSyncBackdrop(void) {
 	NSArray *subs = hv.superview.subviews;
 	NSUInteger i = [subs indexOfObjectIdenticalTo:hv];
 	if (gBackdrop.superview != hv.superview || i == 0 || subs[i - 1] != gBackdrop) [hv.superview insertSubview:gBackdrop belowSubview:hv];
-	if (!gBackdrop.hasFrame) [gBackdrop tick];
-	if (!gBackdrop.hasFrame) return;
+	if (kawarp && !gBackdrop.hasFrame) [gBackdrop tick];
+	if (kawarp && !gBackdrop.hasFrame) return;
+	id vm = RLViewModel(gHost);
+	bool *showing = RLIvar(vm, "_isShowingLyrics"), *full = RLIvar(vm, "_isFullLyrics");
+	RLCanvasSync(gBackdrop, hv, showing && *showing);
+	if (!kawarp && !RLCanvasShowing()) {
+		RLRestoreBackground();
+		return;
+	}
 	if (gClearedView != hv) {
 		RLRestoreBackground();
 		gClearedView = hv;
@@ -689,9 +715,6 @@ static void RLSyncBackdrop(void) {
 		RLTint(g, orig);
 	}
 
-	id vm = RLViewModel(gHost);
-	bool *showing = RLIvar(vm, "_isShowingLyrics"), *full = RLIvar(vm, "_isFullLyrics");
-	RLCanvasSync(gBackdrop, hv, showing && *showing);
 	BOOL fullLyrics = showing && full && *showing && *full;
 	static BOOL wasFull;
 	if (fullLyrics && !wasFull) {
@@ -884,6 +907,8 @@ __attribute__((constructor)) static void RLInit(void) {
 	RLHook(CAGradientLayer.class, @selector(setBounds:), (IMP)hook_gSetBounds, (IMP *)&orig_gSetBounds);
 	RLHook(CAGradientLayer.class, @selector(setFrame:), (IMP)hook_gSetFrame, (IMP *)&orig_gSetFrame);
 	CFRunLoopAddObserver(CFRunLoopGetMain(), CFRunLoopObserverCreate(NULL, kCFRunLoopBeforeWaiting, true, 1999000, RLObserve, NULL), kCFRunLoopCommonModes);
-	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ RLMakeBackdrop(); });
+	dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+		if (RLBool(@"backdrop", YES)) RLMakeBackdrop(NO);
+	});
 	RLLog(@"loaded");
 }

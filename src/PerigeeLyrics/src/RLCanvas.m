@@ -176,6 +176,8 @@ void RLCanvasSetting(void) {
 
 BOOL RLCanvasCovering(void) { return gHidden.count > 0; }
 
+BOOL RLCanvasHas(void) { return gURL != nil; }
+
 BOOL RLCanvasShowing(void) { return gLayer.superlayer && gLayer.opacity >= 1; }
 
 UIColor *RLCanvasTint(void) { return gTint ?: UIColor.blackColor; }

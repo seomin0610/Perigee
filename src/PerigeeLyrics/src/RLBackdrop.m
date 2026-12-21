@@ -247,7 +247,7 @@ static float RLDarkenFor(float luminance) {
 		self.alpha = f.alpha;
 	}
 
-	if (!_texB || !_pipeline) return;
+	if (!_texB || !_pipeline || _plain) return;
 	double now = CACurrentMediaTime();
 	float dt = _lastFrame ? MIN(now - _lastFrame, 0.1) : 0;
 	_lastFrame = now;
